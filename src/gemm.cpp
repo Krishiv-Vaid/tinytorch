@@ -1,0 +1,354 @@
+// GEMM driver: blocking, packing, threading and kernel dispatch.
+
+#include "tinytorch/gemm.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+
+#include "gemm_kernels.h"
+#include "parallel.h"
+#include "tinytorch/allocator.h"
+#include "tinytorch/error.h"
+
+namespace tt {
+
+namespace detail {
+namespace {
+
+// ---------------------------------------------------------------- portable kernel
+
+template <class T, int MR, int NR>
+void generic_kernel(int64_t kc, const T* a, const T* b, T* c, int64_t rsc, T alpha, T beta) {
+    T acc[MR][NR] = {};
+    for (int64_t k = 0; k < kc; ++k) {
+        for (int i = 0; i < MR; ++i) {
+            const T av = a[i];
+            for (int j = 0; j < NR; ++j) acc[i][j] += av * b[j];
+        }
+        a += MR;
+        b += NR;
+    }
+    for (int i = 0; i < MR; ++i) {
+        T* p = c + i * rsc;
+        if (beta == T(0)) {
+            for (int j = 0; j < NR; ++j) p[j] = alpha * acc[i][j];
+        } else {
+            for (int j = 0; j < NR; ++j) p[j] = alpha * acc[i][j] + beta * p[j];
+        }
+    }
+}
+
+template <class T>
+KernelSpec<T> generic_spec();
+template <>
+KernelSpec<float> generic_spec() { return {"generic 4x16", 4, 16, 128, 256, 4096, generic_kernel<float, 4, 16>}; }
+template <>
+KernelSpec<double> generic_spec() { return {"generic 4x8", 4, 8, 64, 256, 4096, generic_kernel<double, 4, 8>}; }
+
+// ---------------------------------------------------------------- dispatch
+
+GemmKernel parse_env() {
+    const char* e = std::getenv("TT_GEMM_KERNEL");
+    if (!e) return GemmKernel::Auto;
+    const std::string s(e);
+    if (s == "generic") return GemmKernel::Generic;
+    if (s == "avx2") return GemmKernel::Avx2;
+    if (s == "avx512") return GemmKernel::Avx512;
+    return GemmKernel::Auto;
+}
+
+std::atomic<GemmKernel> g_requested{parse_env()};
+
+GemmKernel resolve(GemmKernel k) {
+    if (k == GemmKernel::Auto || !gemm_kernel_supported(k)) {
+        if (cpu_has_avx512f()) return GemmKernel::Avx512;
+        if (cpu_has_avx2_fma()) return GemmKernel::Avx2;
+        return GemmKernel::Generic;
+    }
+    return k;
+}
+
+template <class T>
+KernelSpec<T> spec_for(GemmKernel k);
+template <>
+KernelSpec<float> spec_for(GemmKernel k) {
+    switch (resolve(k)) {
+        case GemmKernel::Avx512: return avx512_spec_f32();
+        case GemmKernel::Avx2: return avx2_spec_f32();
+        default: return generic_spec<float>();
+    }
+}
+template <>
+KernelSpec<double> spec_for(GemmKernel k) {
+    switch (resolve(k)) {
+        case GemmKernel::Avx512: return avx512_spec_f64();
+        case GemmKernel::Avx2: return avx2_spec_f64();
+        default: return generic_spec<double>();
+    }
+}
+
+// ---------------------------------------------------------------- packing
+
+// A block (mc x kc) -> panels of MR rows; within a panel, k-major (MR values per k).
+template <class T>
+void pack_a(int64_t mc, int64_t kc, const T* A, int64_t rsA, int64_t csA, int mr, T* dst) {
+    for (int64_t p = 0; p < mc; p += mr) {
+        const int64_t rows = std::min<int64_t>(mr, mc - p);
+        const T* src = A + p * rsA;
+        if (rows == mr && rsA == 1) {
+            for (int64_t k = 0; k < kc; ++k) {
+                std::memcpy(dst, src + k * csA, sizeof(T) * size_t(mr));
+                dst += mr;
+            }
+        } else if (rows == mr) {
+            for (int64_t k = 0; k < kc; ++k) {
+                for (int i = 0; i < mr; ++i) dst[i] = src[i * rsA + k * csA];
+                dst += mr;
+            }
+        } else {
+            for (int64_t k = 0; k < kc; ++k) {
+                int i = 0;
+                for (; i < rows; ++i) dst[i] = src[i * rsA + k * csA];
+                for (; i < mr; ++i) dst[i] = T(0);
+                dst += mr;
+            }
+        }
+    }
+}
+
+// One NR-wide panel of B (kc x cols) -> k-major (NR values per k), zero padded.
+template <class T>
+void pack_b_panel(int64_t kc, int64_t cols, const T* B, int64_t rsB, int64_t csB, int nr, T* dst) {
+    if (cols == nr && csB == 1) {
+        for (int64_t k = 0; k < kc; ++k) {
+            std::memcpy(dst, B + k * rsB, sizeof(T) * size_t(nr));
+            dst += nr;
+        }
+    } else {
+        for (int64_t k = 0; k < kc; ++k) {
+            int j = 0;
+            for (; j < cols; ++j) dst[j] = B[k * rsB + j * csB];
+            for (; j < nr; ++j) dst[j] = T(0);
+            dst += nr;
+        }
+    }
+}
+
+// Thread-local, growable, aligned buffer for the packed A block.
+template <class T>
+T* a_buffer(size_t n) {
+    struct Buf {
+        T* p = nullptr;
+        size_t cap = 0;
+        ~Buf() { aligned_free_bytes(p); }
+    };
+    thread_local Buf buf;
+    if (buf.cap < n) {
+        aligned_free_bytes(buf.p);
+        buf.p = static_cast<T*>(aligned_alloc_bytes(n * sizeof(T)));
+        buf.cap = n;
+    }
+    return buf.p;
+}
+
+// C[0:m, 0:n] = beta * C (used when K == 0).
+template <class T>
+void scale_c(int64_t M, int64_t N, T beta, T* C, int64_t rsC, int64_t csC) {
+    for (int64_t i = 0; i < M; ++i)
+        for (int64_t j = 0; j < N; ++j) {
+            T& c = C[i * rsC + j * csC];
+            c = beta == T(0) ? T(0) : beta * c;
+        }
+}
+
+// Direct loops for tiny problems, where packing would cost more than it saves.
+template <class T>
+void small_gemm(int64_t M, int64_t N, int64_t K, T alpha, const T* A, int64_t rsA, int64_t csA, const T* B,
+                int64_t rsB, int64_t csB, T beta, T* C, int64_t rsC, int64_t csC) {
+    for (int64_t i = 0; i < M; ++i) {
+        T row[64];
+        for (int64_t j = 0; j < N; ++j) row[j] = T(0);
+        for (int64_t k = 0; k < K; ++k) {
+            const T a = A[i * rsA + k * csA];
+            const T* b = B + k * rsB;
+            for (int64_t j = 0; j < N; ++j) row[j] += a * b[j * csB];
+        }
+        for (int64_t j = 0; j < N; ++j) {
+            T& c = C[i * rsC + j * csC];
+            c = beta == T(0) ? alpha * row[j] : alpha * row[j] + beta * c;
+        }
+    }
+}
+
+template <class T>
+void gemm_impl(int max_threads, int64_t M, int64_t N, int64_t K, T alpha, const T* A, int64_t rsA, int64_t csA,
+               const T* B, int64_t rsB, int64_t csB, T beta, T* C, int64_t rsC, int64_t csC) {
+    TT_CHECK(M >= 0 && N >= 0 && K >= 0, "gemm: negative dimension");
+    if (M == 0 || N == 0) return;
+    if (K == 0 || alpha == T(0)) {
+        scale_c(M, N, beta, C, rsC, csC);
+        return;
+    }
+    if (N <= 64 && M * N * K <= 32 * 32 * 32) {
+        small_gemm(M, N, K, alpha, A, rsA, csA, B, rsB, csB, beta, C, rsC, csC);
+        return;
+    }
+
+    const KernelSpec<T> ks = spec_for<T>(g_requested.load(std::memory_order_relaxed));
+    const int MR = ks.mr, NR = ks.nr;
+    const int64_t KC = ks.kc;
+    const int64_t NC = ks.nc;
+
+    // Threads: roughly one per 4 MFLOP of work, capped by the configured count.
+    const double flops = 2.0 * double(M) * double(N) * double(K);
+    int nt = std::max(1, std::min<int>(max_threads, int(flops / 4e6)));
+
+    // With few rows, shrink MC so every thread gets an A block.
+    int64_t MC = ks.mc;
+    if (nt > 1) {
+        const int64_t per = (M + nt - 1) / nt;
+        MC = std::clamp<int64_t>((per + MR - 1) / MR * MR, MR, ks.mc);
+    }
+    const int64_t n_ic = (M + MC - 1) / MC;
+
+    ScratchMark scratch;
+    const int64_t nc_max = std::min<int64_t>(NC, N);
+    const int64_t panels_max = (nc_max + NR - 1) / NR;
+    T* Bp = scratch.arena().allocate_array<T>(size_t(KC * panels_max * NR));
+
+    const bool unit_c = csC == 1;
+    for (int64_t jc = 0; jc < N; jc += NC) {
+        const int64_t nc = std::min<int64_t>(NC, N - jc);
+        const int64_t n_panels = (nc + NR - 1) / NR;
+        // Split the column panels as well when there are fewer A blocks than threads.
+        const int64_t jr_splits = std::min<int64_t>(n_panels, std::max<int64_t>(1, (nt + n_ic - 1) / n_ic));
+        const int64_t n_tasks = n_ic * jr_splits;
+
+        for (int64_t pc = 0; pc < K; pc += KC) {
+            const int64_t kc = std::min<int64_t>(KC, K - pc);
+            const T beta_eff = pc == 0 ? beta : T(1);
+
+            auto pack_b = [&](int64_t b, int64_t e) {
+                for (int64_t p = b; p < e; ++p) {
+                    const int64_t j0 = p * NR;
+                    pack_b_panel(kc, std::min<int64_t>(NR, nc - j0), B + pc * rsB + (jc + j0) * csB, rsB, csB, NR,
+                                 Bp + p * NR * kc);
+                }
+            };
+
+            auto run_task = [&](int64_t task) {
+                const int64_t ic_i = task / jr_splits, split = task % jr_splits;
+                const int64_t ic = ic_i * MC;
+                const int64_t mc = std::min<int64_t>(MC, M - ic);
+                const int64_t p_begin = n_panels * split / jr_splits;
+                const int64_t p_end = n_panels * (split + 1) / jr_splits;
+                T* Ap = a_buffer<T>(size_t((MC + MR) * KC));
+                pack_a(mc, kc, A + ic * rsA + pc * csA, rsA, csA, MR, Ap);
+                alignas(64) T tile[16 * 32];
+                for (int64_t p = p_begin; p < p_end; ++p) {
+                    const int64_t j0 = p * NR;
+                    const int64_t nr = std::min<int64_t>(NR, nc - j0);
+                    const T* bp = Bp + p * NR * kc;
+                    for (int64_t ir = 0; ir < mc; ir += MR) {
+                        const int64_t mr = std::min<int64_t>(MR, mc - ir);
+                        T* c = C + (ic + ir) * rsC + (jc + j0) * csC;
+                        const T* ap = Ap + ir * kc;
+                        if (mr == MR && nr == NR && unit_c) {
+                            ks.fn(kc, ap, bp, c, rsC, alpha, beta_eff);
+                        } else {
+                            ks.fn(kc, ap, bp, tile, NR, T(1), T(0));
+                            for (int64_t i = 0; i < mr; ++i)
+                                for (int64_t j = 0; j < nr; ++j) {
+                                    T& dst = c[i * rsC + j * csC];
+                                    const T v = alpha * tile[i * NR + j];
+                                    dst = beta_eff == T(0) ? v : v + beta_eff * dst;
+                                }
+                        }
+                    }
+                }
+            };
+
+#ifdef _OPENMP
+            if (nt > 1 && !omp_in_parallel()) {
+#pragma omp parallel num_threads(nt)
+                {
+#pragma omp for schedule(static)
+                    for (int64_t p = 0; p < n_panels; ++p) pack_b(p, p + 1);
+#pragma omp for schedule(dynamic, 1)
+                    for (int64_t t = 0; t < n_tasks; ++t) run_task(t);
+                }
+                continue;
+            }
+#endif
+            pack_b(0, n_panels);
+            for (int64_t t = 0; t < n_tasks; ++t) run_task(t);
+        }
+    }
+}
+
+}  // namespace
+}  // namespace detail
+
+bool gemm_kernel_supported(GemmKernel k) {
+    switch (k) {
+        case GemmKernel::Auto:
+        case GemmKernel::Generic: return true;
+        case GemmKernel::Avx2: return detail::cpu_has_avx2_fma();
+        case GemmKernel::Avx512: return detail::cpu_has_avx512f();
+    }
+    return false;
+}
+
+bool set_gemm_kernel(GemmKernel k) {
+    if (!gemm_kernel_supported(k)) return false;
+    detail::g_requested.store(k);
+    return true;
+}
+
+GemmKernel gemm_kernel() { return detail::resolve(detail::g_requested.load()); }
+
+const char* gemm_kernel_name(GemmKernel k) {
+    if (k == GemmKernel::Auto) k = gemm_kernel();
+    return detail::spec_for<float>(k).name;
+}
+
+template <class T>
+void gemm(int64_t M, int64_t N, int64_t K, T alpha, const T* A, int64_t rsA, int64_t csA, const T* B, int64_t rsB,
+          int64_t csB, T beta, T* C, int64_t rsC, int64_t csC) {
+    detail::gemm_impl<T>(num_threads(), M, N, K, alpha, A, rsA, csA, B, rsB, csB, beta, C, rsC, csC);
+}
+
+template <class T>
+void gemm_threads(int threads, int64_t M, int64_t N, int64_t K, T alpha, const T* A, int64_t rsA, int64_t csA,
+                  const T* B, int64_t rsB, int64_t csB, T beta, T* C, int64_t rsC, int64_t csC) {
+    detail::gemm_impl<T>(std::max(1, threads), M, N, K, alpha, A, rsA, csA, B, rsB, csB, beta, C, rsC, csC);
+}
+
+template <class T>
+void gemm_reference(int64_t M, int64_t N, int64_t K, T alpha, const T* A, int64_t rsA, int64_t csA, const T* B,
+                    int64_t rsB, int64_t csB, T beta, T* C, int64_t rsC, int64_t csC) {
+    for (int64_t i = 0; i < M; ++i)
+        for (int64_t j = 0; j < N; ++j) {
+            double acc = 0;
+            for (int64_t k = 0; k < K; ++k) acc += double(A[i * rsA + k * csA]) * double(B[k * rsB + j * csB]);
+            T& c = C[i * rsC + j * csC];
+            c = beta == T(0) ? T(alpha * acc) : T(alpha * acc + beta * c);
+        }
+}
+
+#define TT_INST(T)                                                                                          \
+    template void gemm<T>(int64_t, int64_t, int64_t, T, const T*, int64_t, int64_t, const T*, int64_t,       \
+                          int64_t, T, T*, int64_t, int64_t);                                                 \
+    template void gemm_threads<T>(int, int64_t, int64_t, int64_t, T, const T*, int64_t, int64_t, const T*,   \
+                                  int64_t, int64_t, T, T*, int64_t, int64_t);                                \
+    template void gemm_reference<T>(int64_t, int64_t, int64_t, T, const T*, int64_t, int64_t, const T*,      \
+                                    int64_t, int64_t, T, T*, int64_t, int64_t);
+TT_INST(float)
+TT_INST(double)
+#undef TT_INST
+
+}  // namespace tt

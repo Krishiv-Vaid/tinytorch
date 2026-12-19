@@ -1,0 +1,332 @@
+// Elementwise ops: broadcasting binary ops, tensor-scalar ops and unary math.
+// Backward passes are fused into one strided loop each where possible.
+
+#include <cmath>
+
+#include "instantiate.h"
+#include "ops_common.h"
+
+namespace tt {
+
+using detail::binary_map;
+using detail::Grads;
+using detail::ternary_map;
+using detail::unary_map;
+
+// ---------------------------------------------------------------- binary
+
+template <class T>
+TensorT<T> add(const TensorT<T>& a, const TensorT<T>& b) {
+    TensorT<T> out = binary_map(a, b, [](T x, T y) { return x + y; });
+    if (any_requires_grad<T>({&a, &b})) {
+        Shape sa = a.shape(), sb = b.shape();
+        set_history<T>(out, "AddBackward", {&a, &b}, [sa, sb](const TensorT<T>& g) -> Grads<T> {
+            return {sum_to(g, sa), sum_to(g, sb)};
+        });
+    }
+    return out;
+}
+
+template <class T>
+TensorT<T> sub(const TensorT<T>& a, const TensorT<T>& b) {
+    TensorT<T> out = binary_map(a, b, [](T x, T y) { return x - y; });
+    if (any_requires_grad<T>({&a, &b})) {
+        Shape sa = a.shape(), sb = b.shape();
+        const bool rb = b.requires_grad();
+        set_history<T>(out, "SubBackward", {&a, &b}, [sa, sb, rb](const TensorT<T>& g) -> Grads<T> {
+            return {sum_to(g, sa), rb ? sum_to(neg(g), sb) : TensorT<T>()};
+        });
+    }
+    return out;
+}
+
+template <class T>
+TensorT<T> mul(const TensorT<T>& a, const TensorT<T>& b) {
+    TensorT<T> out = binary_map(a, b, [](T x, T y) { return x * y; });
+    if (any_requires_grad<T>({&a, &b})) {
+        const bool ra = a.requires_grad(), rb = b.requires_grad();
+        // Save only what each gradient needs.
+        Saved<T> sa(rb ? a : TensorT<T>()), sb(ra ? b : TensorT<T>());
+        Shape sha = a.shape(), shb = b.shape();
+        set_history<T>(out, "MulBackward", {&a, &b}, [=](const TensorT<T>& g) -> Grads<T> {
+            return {ra ? sum_to(mul(g, sb.get()), sha) : TensorT<T>(),
+                    rb ? sum_to(mul(g, sa.get()), shb) : TensorT<T>()};
+        });
+    }
+    return out;
+}
+
+template <class T>
+TensorT<T> div(const TensorT<T>& a, const TensorT<T>& b) {
+    TensorT<T> out = binary_map(a, b, [](T x, T y) { return x / y; });
+    if (any_requires_grad<T>({&a, &b})) {
+        const bool ra = a.requires_grad(), rb = b.requires_grad();
+        Saved<T> sa(rb ? a : TensorT<T>()), sb(b);
+        Shape sha = a.shape(), shb = b.shape();
+        set_history<T>(out, "DivBackward", {&a, &b}, [=](const TensorT<T>& g) -> Grads<T> {
+            const TensorT<T> bv = sb.get();
+            TensorT<T> ga, gb;
+            if (ra) ga = sum_to(div(g, bv), sha);
+            if (rb) gb = sum_to(ternary_map(g, sa.get(), bv, [](T gg, T x, T y) { return -gg * x / (y * y); }), shb);
+            return {ga, gb};
+        });
+    }
+    return out;
+}
+
+// Ties split the gradient evenly between both inputs.
+template <class T>
+static TensorT<T> extremum(const TensorT<T>& a, const TensorT<T>& b, bool is_max) {
+    TensorT<T> out = is_max ? binary_map(a, b, [](T x, T y) { return x >= y ? x : y; })
+                            : binary_map(a, b, [](T x, T y) { return x <= y ? x : y; });
+    if (any_requires_grad<T>({&a, &b})) {
+        Saved<T> sa(a), sb(b);
+        Shape sha = a.shape(), shb = b.shape();
+        set_history<T>(out, is_max ? "MaximumBackward" : "MinimumBackward", {&a, &b},
+                       [=](const TensorT<T>& g) -> Grads<T> {
+                           const TensorT<T> x = sa.get(), y = sb.get();
+                           auto share = [is_max](T gg, T p, T q) {
+                               if (p == q) return gg * T(0.5);
+                               return (is_max ? p > q : p < q) ? gg : T(0);
+                           };
+                           return {sum_to(ternary_map(g, x, y, share), sha), sum_to(ternary_map(g, y, x, share), shb)};
+                       });
+    }
+    return out;
+}
+
+template <class T>
+TensorT<T> maximum(const TensorT<T>& a, const TensorT<T>& b) { return extremum(a, b, true); }
+template <class T>
+TensorT<T> minimum(const TensorT<T>& a, const TensorT<T>& b) { return extremum(a, b, false); }
+
+template <class T>
+TensorT<T> where(const TensorT<T>& cond, const TensorT<T>& a, const TensorT<T>& b) {
+    TensorT<T> out = ternary_map(cond, a, b, [](T c, T x, T y) { return c != T(0) ? x : y; });
+    if (any_requires_grad<T>({&a, &b})) {
+        Saved<T> sc(cond);
+        Shape sha = a.shape(), shb = b.shape();
+        set_history<T>(out, "WhereBackward", {&a, &b}, [=](const TensorT<T>& g) -> Grads<T> {
+            const TensorT<T> c = sc.get();
+            return {sum_to(binary_map(g, c, [](T gg, T cc) { return cc != T(0) ? gg : T(0); }), sha),
+                    sum_to(binary_map(g, c, [](T gg, T cc) { return cc != T(0) ? T(0) : gg; }), shb)};
+        });
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- unary helpers
+
+namespace {
+
+// Unary op whose derivative is a function of the input: dx = g * d(x).
+template <class T, class F, class D>
+TensorT<T> unary_in(const TensorT<T>& a, const char* name, F f, D d) {
+    TensorT<T> out = unary_map(a, f);
+    if (any_requires_grad<T>({&a})) {
+        Saved<T> sa(a);
+        set_history<T>(out, name, {&a}, [sa, d](const TensorT<T>& g) -> Grads<T> {
+            return {binary_map(g, sa.get(), [d](T gg, T x) { return gg * d(x); })};
+        });
+    }
+    return out;
+}
+
+// Unary op whose derivative is a function of the output: dx = g * d(y).
+template <class T, class F, class D>
+TensorT<T> unary_out(const TensorT<T>& a, const char* name, F f, D d) {
+    TensorT<T> out = unary_map(a, f);
+    if (any_requires_grad<T>({&a})) {
+        Saved<T> so(out.detach());  // detached: the output must not own its own graph node
+        set_history<T>(out, name, {&a}, [so, d](const TensorT<T>& g) -> Grads<T> {
+            return {binary_map(g, so.get(), [d](T gg, T y) { return gg * d(y); })};
+        });
+    }
+    return out;
+}
+
+// Unary op with a constant derivative: dx = g * c.
+template <class T, class F>
+TensorT<T> unary_linear(const TensorT<T>& a, const char* name, F f, T c) {
+    TensorT<T> out = unary_map(a, f);
+    if (any_requires_grad<T>({&a}))
+        set_history<T>(out, name, {&a}, [c](const TensorT<T>& g) -> Grads<T> {
+            if (c == T(1)) return {g};
+            return {unary_map(g, [c](T gg) { return gg * c; })};
+        });
+    return out;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------- tensor-scalar
+
+template <class T>
+TensorT<T> add_scalar(const TensorT<T>& a, T s) {
+    return unary_linear(a, "AddScalarBackward", [s](T x) { return x + s; }, T(1));
+}
+template <class T>
+TensorT<T> mul_scalar(const TensorT<T>& a, T s) {
+    return unary_linear(a, "MulScalarBackward", [s](T x) { return x * s; }, s);
+}
+template <class T>
+TensorT<T> rsub_scalar(const TensorT<T>& a, T s) {
+    return unary_linear(a, "RsubScalarBackward", [s](T x) { return s - x; }, T(-1));
+}
+template <class T>
+TensorT<T> rdiv_scalar(const TensorT<T>& a, T s) {
+    return unary_in(a, "RdivScalarBackward", [s](T x) { return s / x; }, [s](T x) { return -s / (x * x); });
+}
+template <class T>
+TensorT<T> pow(const TensorT<T>& a, T e) {
+    if (e == T(2)) return square(a);
+    return unary_in(a, "PowBackward", [e](T x) { return std::pow(x, e); },
+                    [e](T x) { return e * std::pow(x, e - T(1)); });
+}
+
+// ---------------------------------------------------------------- unary math
+
+template <class T>
+TensorT<T> neg(const TensorT<T>& a) {
+    return unary_linear(a, "NegBackward", [](T x) { return -x; }, T(-1));
+}
+template <class T>
+TensorT<T> exp(const TensorT<T>& a) {
+    return unary_out(a, "ExpBackward", [](T x) { return std::exp(x); }, [](T y) { return y; });
+}
+template <class T>
+TensorT<T> log(const TensorT<T>& a) {
+    return unary_in(a, "LogBackward", [](T x) { return std::log(x); }, [](T x) { return T(1) / x; });
+}
+template <class T>
+TensorT<T> sqrt(const TensorT<T>& a) {
+    return unary_out(a, "SqrtBackward", [](T x) { return std::sqrt(x); }, [](T y) { return T(0.5) / y; });
+}
+template <class T>
+TensorT<T> abs(const TensorT<T>& a) {
+    return unary_in(a, "AbsBackward", [](T x) { return std::abs(x); },
+                    [](T x) { return x > T(0) ? T(1) : (x < T(0) ? T(-1) : T(0)); });
+}
+template <class T>
+TensorT<T> square(const TensorT<T>& a) {
+    return unary_in(a, "SquareBackward", [](T x) { return x * x; }, [](T x) { return T(2) * x; });
+}
+template <class T>
+TensorT<T> sin(const TensorT<T>& a) {
+    return unary_in(a, "SinBackward", [](T x) { return std::sin(x); }, [](T x) { return std::cos(x); });
+}
+template <class T>
+TensorT<T> cos(const TensorT<T>& a) {
+    return unary_in(a, "CosBackward", [](T x) { return std::cos(x); }, [](T x) { return -std::sin(x); });
+}
+template <class T>
+TensorT<T> relu(const TensorT<T>& a) {
+    return unary_in(a, "ReluBackward", [](T x) { return x > T(0) ? x : T(0); },
+                    [](T x) { return x > T(0) ? T(1) : T(0); });
+}
+template <class T>
+TensorT<T> leaky_relu(const TensorT<T>& a, T slope) {
+    return unary_in(a, "LeakyReluBackward", [slope](T x) { return x > T(0) ? x : slope * x; },
+                    [slope](T x) { return x > T(0) ? T(1) : slope; });
+}
+template <class T>
+TensorT<T> gelu(const TensorT<T>& a) {
+    constexpr T k = T(0.7978845608028654);  // sqrt(2 / pi)
+    constexpr T c = T(0.044715);
+    return unary_in(
+        a, "GeluBackward",
+        [](T x) { return T(0.5) * x * (T(1) + std::tanh(k * (x + c * x * x * x))); },
+        [](T x) {
+            const T u = k * (x + c * x * x * x);
+            const T th = std::tanh(u);
+            const T du = k * (T(1) + T(3) * c * x * x);
+            return T(0.5) * (T(1) + th) + T(0.5) * x * (T(1) - th * th) * du;
+        });
+}
+template <class T>
+TensorT<T> silu(const TensorT<T>& a) {
+    return unary_in(a, "SiluBackward", [](T x) { return x / (T(1) + std::exp(-x)); },
+                    [](T x) {
+                        const T s = T(1) / (T(1) + std::exp(-x));
+                        return s * (T(1) + x * (T(1) - s));
+                    });
+}
+template <class T>
+TensorT<T> sigmoid(const TensorT<T>& a) {
+    return unary_out(a, "SigmoidBackward",
+                     [](T x) {
+                         // Stable for large |x|: never evaluates exp of a large positive number.
+                         if (x >= T(0)) return T(1) / (T(1) + std::exp(-x));
+                         const T e = std::exp(x);
+                         return e / (T(1) + e);
+                     },
+                     [](T y) { return y * (T(1) - y); });
+}
+template <class T>
+TensorT<T> tanh(const TensorT<T>& a) {
+    return unary_out(a, "TanhBackward", [](T x) { return std::tanh(x); }, [](T y) { return T(1) - y * y; });
+}
+template <class T>
+TensorT<T> clamp(const TensorT<T>& a, T lo, T hi) {
+    TT_CHECK(lo <= hi, "clamp: lo > hi");
+    return unary_in(a, "ClampBackward", [lo, hi](T x) { return x < lo ? lo : (x > hi ? hi : x); },
+                    [lo, hi](T x) { return (x >= lo && x <= hi) ? T(1) : T(0); });
+}
+
+// ---------------------------------------------------------------- comparisons
+
+template <class T>
+T max_abs_diff(const TensorT<T>& a, const TensorT<T>& b) {
+    TT_CHECK(a.shape() == b.shape(), "max_abs_diff: shapes ", to_string(a.shape()), " and ", to_string(b.shape()));
+    const auto va = a.to_vector(), vb = b.to_vector();
+    T m = T(0);
+    for (size_t i = 0; i < va.size(); ++i) m = std::max(m, std::abs(va[i] - vb[i]));
+    return m;
+}
+
+template <class T>
+bool allclose(const TensorT<T>& a, const TensorT<T>& b, double rtol, double atol) {
+    if (a.shape() != b.shape()) return false;
+    const auto va = a.to_vector(), vb = b.to_vector();
+    for (size_t i = 0; i < va.size(); ++i) {
+        const double x = va[i], y = vb[i];
+        if (std::isnan(x) || std::isnan(y)) return false;
+        if (std::abs(x - y) > atol + rtol * std::abs(y)) return false;
+    }
+    return true;
+}
+
+#define TT_INST(T)                                                                     \
+    template TensorT<T> add(const TensorT<T>&, const TensorT<T>&);                     \
+    template TensorT<T> sub(const TensorT<T>&, const TensorT<T>&);                     \
+    template TensorT<T> mul(const TensorT<T>&, const TensorT<T>&);                     \
+    template TensorT<T> div(const TensorT<T>&, const TensorT<T>&);                     \
+    template TensorT<T> maximum(const TensorT<T>&, const TensorT<T>&);                 \
+    template TensorT<T> minimum(const TensorT<T>&, const TensorT<T>&);                 \
+    template TensorT<T> where(const TensorT<T>&, const TensorT<T>&, const TensorT<T>&); \
+    template TensorT<T> add_scalar(const TensorT<T>&, T);                              \
+    template TensorT<T> mul_scalar(const TensorT<T>&, T);                              \
+    template TensorT<T> rsub_scalar(const TensorT<T>&, T);                             \
+    template TensorT<T> rdiv_scalar(const TensorT<T>&, T);                             \
+    template TensorT<T> pow(const TensorT<T>&, T);                                     \
+    template TensorT<T> neg(const TensorT<T>&);                                        \
+    template TensorT<T> exp(const TensorT<T>&);                                        \
+    template TensorT<T> log(const TensorT<T>&);                                        \
+    template TensorT<T> sqrt(const TensorT<T>&);                                       \
+    template TensorT<T> abs(const TensorT<T>&);                                        \
+    template TensorT<T> square(const TensorT<T>&);                                     \
+    template TensorT<T> sin(const TensorT<T>&);                                        \
+    template TensorT<T> cos(const TensorT<T>&);                                        \
+    template TensorT<T> relu(const TensorT<T>&);                                       \
+    template TensorT<T> leaky_relu(const TensorT<T>&, T);                              \
+    template TensorT<T> gelu(const TensorT<T>&);                                       \
+    template TensorT<T> silu(const TensorT<T>&);                                       \
+    template TensorT<T> sigmoid(const TensorT<T>&);                                    \
+    template TensorT<T> tanh(const TensorT<T>&);                                       \
+    template TensorT<T> clamp(const TensorT<T>&, T, T);                                \
+    template T max_abs_diff(const TensorT<T>&, const TensorT<T>&);                     \
+    template bool allclose(const TensorT<T>&, const TensorT<T>&, double, double);
+TT_INSTANTIATE(TT_INST)
+#undef TT_INST
+
+}  // namespace tt

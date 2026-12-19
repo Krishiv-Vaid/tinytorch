@@ -1,0 +1,16 @@
+add_executable(tinytorch_tests
+  main.cpp
+  test_allocator.cpp
+  test_autograd.cpp
+  test_gemm.cpp
+  test_gradcheck.cpp
+  test_nn.cpp
+  test_ops.cpp
+  test_shape.cpp
+  test_tensor.cpp)
+target_link_libraries(tinytorch_tests PRIVATE tinytorch)
+target_include_directories(tinytorch_tests PRIVATE third_party)
+add_test(NAME tinytorch_tests COMMAND tinytorch_tests)
+# The portable kernel must pass the same suite.
+add_test(NAME tinytorch_tests_generic_gemm COMMAND tinytorch_tests -tc=*gemm*,*matmul*,*conv*,*linear*)
+set_tests_properties(tinytorch_tests_generic_gemm PROPERTIES ENVIRONMENT TT_GEMM_KERNEL=generic)

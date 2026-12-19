@@ -1,0 +1,117 @@
+#pragma once
+// Differentiable operations. Every function records its backward pass when grad
+// mode is on and an input requires grad. Binary elementwise ops broadcast with
+// NumPy rules; their gradients are summed back to each input's shape.
+// All functions are instantiated for TensorT<float> and TensorT<double>.
+
+#include <cstdint>
+#include <type_traits>
+#include <vector>
+
+#include "tinytorch/tensor.h"
+
+namespace tt {
+
+// ---- elementwise binary (broadcasting)
+template <class T> TensorT<T> add(const TensorT<T>& a, const TensorT<T>& b);
+template <class T> TensorT<T> sub(const TensorT<T>& a, const TensorT<T>& b);
+template <class T> TensorT<T> mul(const TensorT<T>& a, const TensorT<T>& b);
+template <class T> TensorT<T> div(const TensorT<T>& a, const TensorT<T>& b);
+template <class T> TensorT<T> maximum(const TensorT<T>& a, const TensorT<T>& b);
+template <class T> TensorT<T> minimum(const TensorT<T>& a, const TensorT<T>& b);
+
+// ---- tensor-scalar
+template <class T> TensorT<T> add_scalar(const TensorT<T>& a, T s);
+template <class T> TensorT<T> mul_scalar(const TensorT<T>& a, T s);
+template <class T> TensorT<T> rsub_scalar(const TensorT<T>& a, T s);  // s - a
+template <class T> TensorT<T> rdiv_scalar(const TensorT<T>& a, T s);  // s / a
+template <class T> TensorT<T> pow(const TensorT<T>& a, T exponent);
+
+// ---- elementwise unary
+template <class T> TensorT<T> neg(const TensorT<T>& a);
+template <class T> TensorT<T> exp(const TensorT<T>& a);
+template <class T> TensorT<T> log(const TensorT<T>& a);
+template <class T> TensorT<T> sqrt(const TensorT<T>& a);
+template <class T> TensorT<T> abs(const TensorT<T>& a);
+template <class T> TensorT<T> square(const TensorT<T>& a);
+template <class T> TensorT<T> sin(const TensorT<T>& a);
+template <class T> TensorT<T> cos(const TensorT<T>& a);
+template <class T> TensorT<T> relu(const TensorT<T>& a);
+template <class T> TensorT<T> leaky_relu(const TensorT<T>& a, T negative_slope = T(0.01));
+template <class T> TensorT<T> gelu(const TensorT<T>& a);  // tanh approximation
+template <class T> TensorT<T> silu(const TensorT<T>& a);
+template <class T> TensorT<T> sigmoid(const TensorT<T>& a);
+template <class T> TensorT<T> tanh(const TensorT<T>& a);
+template <class T> TensorT<T> clamp(const TensorT<T>& a, T lo, T hi);
+
+// ---- reductions
+template <class T> TensorT<T> sum(const TensorT<T>& a);
+template <class T> TensorT<T> sum(const TensorT<T>& a, const std::vector<int64_t>& dims, bool keepdim = false);
+template <class T> TensorT<T> mean(const TensorT<T>& a);
+template <class T> TensorT<T> mean(const TensorT<T>& a, const std::vector<int64_t>& dims, bool keepdim = false);
+// Population variance (divides by N) unless `unbiased`.
+template <class T> TensorT<T> var(const TensorT<T>& a, const std::vector<int64_t>& dims, bool keepdim = false, bool unbiased = false);
+template <class T> TensorT<T> max(const TensorT<T>& a);
+template <class T> TensorT<T> max(const TensorT<T>& a, int64_t dim, bool keepdim = false);
+template <class T> TensorT<T> min(const TensorT<T>& a, int64_t dim, bool keepdim = false);
+template <class T> TensorT<T> argmax(const TensorT<T>& a, int64_t dim, bool keepdim = false);
+template <class T> TensorT<T> logsumexp(const TensorT<T>& a, int64_t dim, bool keepdim = false);
+// Sums `a` down to `shape` (the inverse of broadcasting `shape` up to a.shape()).
+template <class T> TensorT<T> sum_to(const TensorT<T>& a, const Shape& shape);
+
+// ---- joining
+template <class T> TensorT<T> cat(const std::vector<TensorT<T>>& tensors, int64_t dim = 0);
+template <class T> TensorT<T> stack(const std::vector<TensorT<T>>& tensors, int64_t dim = 0);
+// Elementwise select: cond != 0 ? a : b (cond is not differentiated).
+template <class T> TensorT<T> where(const TensorT<T>& cond, const TensorT<T>& a, const TensorT<T>& b);
+
+// ---- linear algebra
+// NumPy matmul: 1-d x 1-d dot, 2-d x 2-d, and batched with broadcast batch dims.
+// Transposed or otherwise strided operands are read in place (no copy).
+template <class T> TensorT<T> matmul(const TensorT<T>& a, const TensorT<T>& b);
+// x @ weight^T + bias, weight is [out, in].
+template <class T> TensorT<T> linear(const TensorT<T>& x, const TensorT<T>& weight, const TensorT<T>& bias = {});
+
+// ---- neural-network functions
+template <class T> TensorT<T> softmax(const TensorT<T>& a, int64_t dim);
+template <class T> TensorT<T> log_softmax(const TensorT<T>& a, int64_t dim);
+// Mean cross-entropy of logits [N, C] against class indices [N].
+template <class T> TensorT<T> cross_entropy(const TensorT<T>& logits, const std::vector<int64_t>& targets, T label_smoothing = T(0));
+// Mean negative log-likelihood of log-probabilities [N, C].
+template <class T> TensorT<T> nll_loss(const TensorT<T>& log_probs, const std::vector<int64_t>& targets);
+template <class T> TensorT<T> mse_loss(const TensorT<T>& pred, const TensorT<T>& target);
+template <class T> TensorT<T> binary_cross_entropy_with_logits(const TensorT<T>& logits, const TensorT<T>& target);
+template <class T> TensorT<T> dropout(const TensorT<T>& a, T p, bool training);
+// Normalizes over the last dimension; weight and bias are [D] (optional).
+template <class T> TensorT<T> layer_norm(const TensorT<T>& x, const TensorT<T>& weight, const TensorT<T>& bias, T eps = T(1e-5));
+// x [N, C, H, W], weight [O, C, kh, kw], bias [O] (optional).
+template <class T> TensorT<T> conv2d(const TensorT<T>& x, const TensorT<T>& weight, const TensorT<T>& bias = {}, int64_t stride = 1, int64_t padding = 0);
+template <class T> TensorT<T> max_pool2d(const TensorT<T>& x, int64_t kernel, int64_t stride = 0);
+template <class T> TensorT<T> avg_pool2d(const TensorT<T>& x, int64_t kernel, int64_t stride = 0);
+// Rows of weight [V, D] for each index; result is [indices.size(), D].
+template <class T> TensorT<T> embedding(const TensorT<T>& weight, const std::vector<int64_t>& indices);
+
+// ---- comparison helpers (not differentiable)
+template <class T> bool allclose(const TensorT<T>& a, const TensorT<T>& b, double rtol = 1e-5, double atol = 1e-8);
+template <class T> T max_abs_diff(const TensorT<T>& a, const TensorT<T>& b);
+
+// ---- operators
+template <class T> TensorT<T> operator+(const TensorT<T>& a, const TensorT<T>& b) { return add(a, b); }
+template <class T> TensorT<T> operator-(const TensorT<T>& a, const TensorT<T>& b) { return sub(a, b); }
+template <class T> TensorT<T> operator*(const TensorT<T>& a, const TensorT<T>& b) { return mul(a, b); }
+template <class T> TensorT<T> operator/(const TensorT<T>& a, const TensorT<T>& b) { return div(a, b); }
+template <class T> TensorT<T> operator-(const TensorT<T>& a) { return neg(a); }
+
+template <class S>
+concept Scalar = std::is_arithmetic_v<S>;
+
+template <class T, Scalar S> TensorT<T> operator+(const TensorT<T>& a, S s) { return add_scalar(a, T(s)); }
+template <class T, Scalar S> TensorT<T> operator+(S s, const TensorT<T>& a) { return add_scalar(a, T(s)); }
+template <class T, Scalar S> TensorT<T> operator-(const TensorT<T>& a, S s) { return add_scalar(a, T(-s)); }
+template <class T, Scalar S> TensorT<T> operator-(S s, const TensorT<T>& a) { return rsub_scalar(a, T(s)); }
+template <class T, Scalar S> TensorT<T> operator*(const TensorT<T>& a, S s) { return mul_scalar(a, T(s)); }
+template <class T, Scalar S> TensorT<T> operator*(S s, const TensorT<T>& a) { return mul_scalar(a, T(s)); }
+template <class T, Scalar S> TensorT<T> operator/(const TensorT<T>& a, S s) { return mul_scalar(a, T(1) / T(s)); }
+template <class T, Scalar S> TensorT<T> operator/(S s, const TensorT<T>& a) { return rdiv_scalar(a, T(s)); }
+
+}  // namespace tt

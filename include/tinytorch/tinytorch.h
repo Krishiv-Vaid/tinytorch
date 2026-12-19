@@ -1,0 +1,18 @@
+#pragma once
+// TinyTorch: a deep learning framework from scratch in C++20.
+// Include this header for the whole public API.
+
+#include "tinytorch/allocator.h"
+#include "tinytorch/error.h"
+#include "tinytorch/gemm.h"
+#include "tinytorch/gradcheck.h"
+#include "tinytorch/nn.h"
+#include "tinytorch/ops.h"
+#include "tinytorch/optim.h"
+#include "tinytorch/parallel.h"
+#include "tinytorch/random.h"
+#include "tinytorch/shape.h"
+#include "tinytorch/storage.h"
+#include "tinytorch/tensor.h"
+
+#define TINYTORCH_VERSION "1.0.0"
