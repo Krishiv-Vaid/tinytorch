@@ -24,11 +24,17 @@ void parallel_for(int64_t begin, int64_t end, int64_t grain, const F& f) {
         const int64_t nt = std::min<int64_t>(nt_max, (n + grain - 1) / std::max<int64_t>(grain, 1));
         if (nt > 1) {
             const int64_t chunk = (n + nt - 1) / nt;
-#pragma omp parallel num_threads(static_cast<int>(nt))
+            // Always start the full team: libgomp re-forms its thread pool when
+            // consecutive regions ask for different team sizes, which costs more
+            // than letting the surplus threads return immediately.
+#pragma omp parallel num_threads(nt_max)
             {
-                const int64_t b = begin + omp_get_thread_num() * chunk;
-                const int64_t e = std::min(end, b + chunk);
-                if (b < e) f(b, e);
+                const int64_t t = omp_get_thread_num();
+                if (t < nt) {
+                    const int64_t b = begin + t * chunk;
+                    const int64_t e = std::min(end, b + chunk);
+                    if (b < e) f(b, e);
+                }
             }
             return;
         }

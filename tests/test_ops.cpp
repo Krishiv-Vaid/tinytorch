@@ -55,7 +55,7 @@ TEST_CASE("reductions") {
     CHECK_VEC(x.transpose(0, 2).sum({0}), {6, 54, 22, 70, 38, 86});  // strided input
     CHECK_VEC(var(Tensor::from({1, 2, 3, 4}, {4}), {0}), {1.25f});
     CHECK_VEC(var(Tensor::from({1, 2, 3, 4}, {4}), {0}, false, true), {5.0f / 3.0f});
-    CHECK_VEC(x.max({1}), {8, 9, 10, 11, 20, 21, 22, 23});
+    CHECK_VEC(x.max(1), {8, 9, 10, 11, 20, 21, 22, 23});
     CHECK(x.max().item() == 23);
     CHECK_VEC(min(x, 2), {0, 4, 8, 12, 16, 20});
     CHECK_VEC(Tensor::from({3, 9, 2, 7, 1, 8}, {2, 3}).argmax(1), {1, 2});

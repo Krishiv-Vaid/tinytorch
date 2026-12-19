@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc release
+            os: ubuntu-24.04
+            cxx: g++
+            flags: -DCMAKE_BUILD_TYPE=Release -DTT_WERROR=ON
+          - name: clang release
+            os: ubuntu-24.04
+            cxx: clang++
+            flags: -DCMAKE_BUILD_TYPE=Release -DTT_WERROR=ON
+          - name: gcc asan+ubsan
+            os: ubuntu-24.04
+            cxx: g++
+            flags: -DCMAKE_BUILD_TYPE=Debug -DTT_SANITIZE=address,undefined -DTT_BUILD_BENCHMARKS=OFF
+          - name: no openmp
+            os: ubuntu-24.04
+            cxx: g++
+            flags: -DCMAKE_BUILD_TYPE=Release -DTT_OPENMP=OFF -DTT_WERROR=ON
+          - name: macos arm64 (portable kernel)
+            os: macos-14
+            cxx: clang++
+            flags: -DCMAKE_BUILD_TYPE=Release -DTT_WERROR=ON
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenBLAS (benchmark comparison)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} ${{ matrix.flags }}
+      - name: Build
+        run: cmake --build build -j 4
+      - name: Test
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: ctest --test-dir build --output-on-failure
+      - name: Examples
+        if: matrix.name != 'gcc asan+ubsan'
+        run: |
+          ./build/examples/quickstart
+          (cd build && ./examples/spiral)
+      - name: GEMM benchmark (smoke)
+        if: matrix.name == 'gcc release'
+        run: ./build/bench/bench_gemm --quick --threads 2

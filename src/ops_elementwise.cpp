@@ -229,16 +229,25 @@ TensorT<T> leaky_relu(const TensorT<T>& a, T slope) {
     return unary_in(a, "LeakyReluBackward", [slope](T x) { return x > T(0) ? x : slope * x; },
                     [slope](T x) { return x > T(0) ? T(1) : slope; });
 }
+namespace {
+// tanh(u) = 1 - 2 / (exp(2u) + 1): exact up to rounding, saturates correctly
+// for large |u|, and std::exp is several times cheaper than std::tanh (and
+// vectorisable), which matters in GELU-heavy networks.
+template <class T>
+inline T tanh_via_exp(T u) {
+    return T(1) - T(2) / (std::exp(T(2) * u) + T(1));
+}
+}  // namespace
+
 template <class T>
 TensorT<T> gelu(const TensorT<T>& a) {
     constexpr T k = T(0.7978845608028654);  // sqrt(2 / pi)
     constexpr T c = T(0.044715);
     return unary_in(
         a, "GeluBackward",
-        [](T x) { return T(0.5) * x * (T(1) + std::tanh(k * (x + c * x * x * x))); },
+        [](T x) { return T(0.5) * x * (T(1) + tanh_via_exp(k * (x + c * x * x * x))); },
         [](T x) {
-            const T u = k * (x + c * x * x * x);
-            const T th = std::tanh(u);
+            const T th = tanh_via_exp(k * (x + c * x * x * x));
             const T du = k * (T(1) + T(3) * c * x * x);
             return T(0.5) * (T(1) + th) + T(0.5) * x * (T(1) - th * th) * du;
         });
@@ -264,7 +273,7 @@ TensorT<T> sigmoid(const TensorT<T>& a) {
 }
 template <class T>
 TensorT<T> tanh(const TensorT<T>& a) {
-    return unary_out(a, "TanhBackward", [](T x) { return std::tanh(x); }, [](T y) { return T(1) - y * y; });
+    return unary_out(a, "TanhBackward", [](T x) { return tanh_via_exp(x); }, [](T y) { return T(1) - y * y; });
 }
 template <class T>
 TensorT<T> clamp(const TensorT<T>& a, T lo, T hi) {

@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -45,9 +47,9 @@ void generic_kernel(int64_t kc, const T* a, const T* b, T* c, int64_t rsc, T alp
 template <class T>
 KernelSpec<T> generic_spec();
 template <>
-KernelSpec<float> generic_spec() { return {"generic 4x16", 4, 16, 128, 256, 4096, generic_kernel<float, 4, 16>}; }
+KernelSpec<float> generic_spec() { return {"generic 4x8", 4, 8, 128, 256, 4096, generic_kernel<float, 4, 8>}; }
 template <>
-KernelSpec<double> generic_spec() { return {"generic 4x8", 4, 8, 64, 256, 4096, generic_kernel<double, 4, 8>}; }
+KernelSpec<double> generic_spec() { return {"generic 4x4", 4, 4, 64, 256, 4096, generic_kernel<double, 4, 4>}; }
 
 // ---------------------------------------------------------------- dispatch
 
@@ -89,6 +91,22 @@ KernelSpec<double> spec_for(GemmKernel k) {
         case GemmKernel::Avx2: return avx2_spec_f64();
         default: return generic_spec<double>();
     }
+}
+
+// TT_GEMM_BLOCKING="mc,kc,nc" overrides the cache blocking (for tuning on a
+// new CPU with bench_gemm). mc is rounded to a multiple of MR, nc of NR.
+template <class T>
+KernelSpec<T> tuned(KernelSpec<T> ks) {
+    static const struct Override {
+        long mc = 0, kc = 0, nc = 0;
+        Override() {
+            if (const char* e = std::getenv("TT_GEMM_BLOCKING")) std::sscanf(e, "%ld,%ld,%ld", &mc, &kc, &nc);
+        }
+    } o;
+    if (o.mc > 0) ks.mc = int(std::max<long>(ks.mr, o.mc / ks.mr * ks.mr));
+    if (o.kc > 0) ks.kc = int(o.kc);
+    if (o.nc > 0) ks.nc = int(std::max<long>(ks.nr, o.nc / ks.nr * ks.nr));
+    return ks;
 }
 
 // ---------------------------------------------------------------- packing
@@ -198,35 +216,47 @@ void gemm_impl(int max_threads, int64_t M, int64_t N, int64_t K, T alpha, const 
         return;
     }
 
-    const KernelSpec<T> ks = spec_for<T>(g_requested.load(std::memory_order_relaxed));
+    const KernelSpec<T> ks = tuned(spec_for<T>(g_requested.load(std::memory_order_relaxed)));
     const int MR = ks.mr, NR = ks.nr;
     const int64_t KC = ks.kc;
     const int64_t NC = ks.nc;
 
-    // Threads: roughly one per 4 MFLOP of work, capped by the configured count.
+    // Threads: roughly one per 1.5 MFLOP of work, capped by the configured count.
     const double flops = 2.0 * double(M) * double(N) * double(K);
-    int nt = std::max(1, std::min<int>(max_threads, int(flops / 4e6)));
+    int nt = std::max(1, std::min<int>(max_threads, int(flops / 1.5e6)));
 
-    // With few rows, shrink MC so every thread gets an A block.
-    int64_t MC = ks.mc;
-    if (nt > 1) {
-        const int64_t per = (M + nt - 1) / nt;
-        MC = std::clamp<int64_t>((per + MR - 1) / MR * MR, MR, ks.mc);
-    }
-    const int64_t n_ic = (M + MC - 1) / MC;
-
+    const int64_t MC = ks.mc;
     ScratchMark scratch;
     const int64_t nc_max = std::min<int64_t>(NC, N);
     const int64_t panels_max = (nc_max + NR - 1) / NR;
     T* Bp = scratch.arena().allocate_array<T>(size_t(KC * panels_max * NR));
-
     const bool unit_c = csC == 1;
+    const int64_t row_panels = (M + MR - 1) / MR;
+
     for (int64_t jc = 0; jc < N; jc += NC) {
         const int64_t nc = std::min<int64_t>(NC, N - jc);
         const int64_t n_panels = (nc + NR - 1) / NR;
-        // Split the column panels as well when there are fewer A blocks than threads.
-        const int64_t jr_splits = std::min<int64_t>(n_panels, std::max<int64_t>(1, (nt + n_ic - 1) / n_ic));
-        const int64_t n_tasks = n_ic * jr_splits;
+
+        // Split C into an mp x np grid of thread tiles (mp * np = nt). Each
+        // tile costs its area plus the A rows it must pack (a column split
+        // makes several threads pack the same rows). Packing an element costs about
+        // as much as eight of the FMAs that use it, hence the + 8 columns.
+        int mp = 1, np = 1;
+        {
+            int64_t best = INT64_MAX;
+            for (int m = nt; m >= 1; --m) {
+                if (nt % m) continue;
+                const int n = nt / m;
+                const int64_t cost = ((row_panels + m - 1) / m) * MR * (((n_panels + n - 1) / n) * NR + 8);
+                if (cost < best) {
+                    best = cost;
+                    mp = m;
+                    np = n;
+                }
+            }
+        }
+        const int64_t rows_per = (row_panels + mp - 1) / mp * MR;
+        const int64_t panels_per = (n_panels + np - 1) / np;
 
         for (int64_t pc = 0; pc < K; pc += KC) {
             const int64_t kc = std::min<int64_t>(KC, K - pc);
@@ -240,33 +270,35 @@ void gemm_impl(int max_threads, int64_t M, int64_t N, int64_t K, T alpha, const 
                 }
             };
 
-            auto run_task = [&](int64_t task) {
-                const int64_t ic_i = task / jr_splits, split = task % jr_splits;
-                const int64_t ic = ic_i * MC;
-                const int64_t mc = std::min<int64_t>(MC, M - ic);
-                const int64_t p_begin = n_panels * split / jr_splits;
-                const int64_t p_end = n_panels * (split + 1) / jr_splits;
+            // Thread tile (ti, tj): rows [r0, r1), column panels [p0, p1).
+            auto run_tile = [&](int ti, int tj) {
+                const int64_t r0 = ti * rows_per, r1 = std::min<int64_t>(M, r0 + rows_per);
+                const int64_t p0 = tj * panels_per, p1 = std::min<int64_t>(n_panels, p0 + panels_per);
+                if (r0 >= r1 || p0 >= p1) return;
                 T* Ap = a_buffer<T>(size_t((MC + MR) * KC));
-                pack_a(mc, kc, A + ic * rsA + pc * csA, rsA, csA, MR, Ap);
                 alignas(64) T tile[16 * 32];
-                for (int64_t p = p_begin; p < p_end; ++p) {
-                    const int64_t j0 = p * NR;
-                    const int64_t nr = std::min<int64_t>(NR, nc - j0);
-                    const T* bp = Bp + p * NR * kc;
-                    for (int64_t ir = 0; ir < mc; ir += MR) {
-                        const int64_t mr = std::min<int64_t>(MR, mc - ir);
-                        T* c = C + (ic + ir) * rsC + (jc + j0) * csC;
-                        const T* ap = Ap + ir * kc;
-                        if (mr == MR && nr == NR && unit_c) {
-                            ks.fn(kc, ap, bp, c, rsC, alpha, beta_eff);
-                        } else {
-                            ks.fn(kc, ap, bp, tile, NR, T(1), T(0));
-                            for (int64_t i = 0; i < mr; ++i)
-                                for (int64_t j = 0; j < nr; ++j) {
-                                    T& dst = c[i * rsC + j * csC];
-                                    const T v = alpha * tile[i * NR + j];
-                                    dst = beta_eff == T(0) ? v : v + beta_eff * dst;
-                                }
+                for (int64_t ic = r0; ic < r1; ic += MC) {
+                    const int64_t mc = std::min<int64_t>(MC, r1 - ic);
+                    pack_a(mc, kc, A + ic * rsA + pc * csA, rsA, csA, MR, Ap);
+                    for (int64_t p = p0; p < p1; ++p) {
+                        const int64_t j0 = p * NR;
+                        const int64_t nr = std::min<int64_t>(NR, nc - j0);
+                        const T* bp = Bp + p * NR * kc;
+                        for (int64_t ir = 0; ir < mc; ir += MR) {
+                            const int64_t mr = std::min<int64_t>(MR, mc - ir);
+                            T* c = C + (ic + ir) * rsC + (jc + j0) * csC;
+                            const T* ap = Ap + ir * kc;
+                            if (mr == MR && nr == NR && unit_c) {
+                                ks.fn(kc, ap, bp, c, rsC, alpha, beta_eff);
+                            } else {
+                                ks.fn(kc, ap, bp, tile, NR, T(1), T(0));
+                                for (int64_t i = 0; i < mr; ++i)
+                                    for (int64_t j = 0; j < nr; ++j) {
+                                        T& dst = c[i * rsC + j * csC];
+                                        const T v = alpha * tile[i * NR + j];
+                                        dst = beta_eff == T(0) ? v : v + beta_eff * dst;
+                                    }
+                            }
                         }
                     }
                 }
@@ -274,18 +306,20 @@ void gemm_impl(int max_threads, int64_t M, int64_t N, int64_t K, T alpha, const 
 
 #ifdef _OPENMP
             if (nt > 1 && !omp_in_parallel()) {
-#pragma omp parallel num_threads(nt)
+// The full team is started even when fewer tiles exist (see parallel_for).
+#pragma omp parallel num_threads(std::max(nt, std::min(max_threads, num_threads())))
                 {
 #pragma omp for schedule(static)
                     for (int64_t p = 0; p < n_panels; ++p) pack_b(p, p + 1);
-#pragma omp for schedule(dynamic, 1)
-                    for (int64_t t = 0; t < n_tasks; ++t) run_task(t);
+                    // The implicit barrier above publishes the packed B panel.
+                    const int t = omp_get_thread_num();
+                    if (t < nt) run_tile(t / np, t % np);
                 }
                 continue;
             }
 #endif
             pack_b(0, n_panels);
-            for (int64_t t = 0; t < n_tasks; ++t) run_task(t);
+            for (int t = 0; t < mp * np; ++t) run_tile(t / np, t % np);
         }
     }
 }

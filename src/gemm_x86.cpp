@@ -10,7 +10,9 @@
 
 #include "gemm_kernels.h"
 
-#if defined(__x86_64__) || defined(_M_X64)
+// The kernels rely on GCC/Clang function-level target attributes and
+// __builtin_cpu_supports; other compilers get the portable kernel only.
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
 #include <immintrin.h>
 #define TT_X86 1
 #endif
@@ -204,7 +206,7 @@ __attribute__((target("avx512f"))) void dgemm_avx512_14x16(int64_t kc, const dou
 }  // namespace
 
 //                                  name               mr  nr   mc   kc    nc
-KernelSpec<float> avx2_spec_f32() { return {"avx2-fma 6x16", 6, 16, 144, 256, 4080, sgemm_avx2_6x16}; }
+KernelSpec<float> avx2_spec_f32() { return {"avx2-fma 6x16", 6, 16, 72, 384, 4080, sgemm_avx2_6x16}; }
 KernelSpec<double> avx2_spec_f64() { return {"avx2-fma 6x8", 6, 8, 72, 256, 4080, dgemm_avx2_6x8}; }
 KernelSpec<float> avx512_spec_f32() { return {"avx512f 14x32", 14, 32, 168, 256, 4096, sgemm_avx512_14x32}; }
 KernelSpec<double> avx512_spec_f64() { return {"avx512f 14x16", 14, 16, 112, 256, 4096, dgemm_avx512_14x16}; }

@@ -118,8 +118,6 @@ public:
 private:
     std::shared_ptr<Arena> arena_;
     ArenaScope* previous_;
-    bool suspended_ = false;
-    friend class NoArenaGuard;
 };
 
 // Temporarily routes allocations to the default allocator inside an ArenaScope

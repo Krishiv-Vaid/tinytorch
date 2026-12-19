@@ -65,17 +65,33 @@ void strided_for(const Shape& shape, std::array<P*, N> ptrs, const std::array<co
     int64_t n_outer = 1;
     for (int d = 0; d < last; ++d) n_outer *= L.size[d];
 
-    parallel_for(0, n_outer, std::max<int64_t>(1, grain / n_inner), [&](int64_t b, int64_t e) {
+    // Work units are (outer index, inner chunk). Splitting the inner dim lets a
+    // dense tensor, which coalesces to a single dimension, still use every thread.
+    int64_t chunk = n_inner;
+    if (n_outer < 4 * int64_t(num_threads()) && n_inner > grain)
+        chunk = std::max<int64_t>(grain / 2, (n_inner + 4 * num_threads() - 1) / (4 * num_threads())) / 64 * 64;
+    chunk = std::max<int64_t>(1, std::min(chunk, n_inner));
+    const int64_t n_chunks = (n_inner + chunk - 1) / chunk;
+    const int64_t units = n_outer * n_chunks;
+    const int64_t unit_grain = std::max<int64_t>(1, grain / chunk);
+
+    parallel_for(0, units, unit_grain, [&](int64_t b, int64_t e) {
         int64_t idx[kMaxDims];
         std::array<P*, N> p = ptrs;
-        int64_t rem = b;
+        int64_t outer = b / n_chunks, c = b % n_chunks;
+        int64_t rem = outer;
         for (int d = last - 1; d >= 0; --d) {
             idx[d] = rem % L.size[d];
             rem /= L.size[d];
             for (int k = 0; k < N; ++k) p[k] += idx[d] * L.stride[k][d];
         }
-        for (int64_t i = b; i < e; ++i) {
-            inner(n_inner, p, s_inner);
+        for (int64_t u = b; u < e; ++u) {
+            const int64_t i0 = c * chunk, len = std::min(chunk, n_inner - i0);
+            std::array<P*, N> q;
+            for (int k = 0; k < N; ++k) q[k] = p[k] + i0 * s_inner[k];
+            inner(len, q, s_inner);
+            if (++c < n_chunks) continue;
+            c = 0;
             for (int d = last - 1; d >= 0; --d) {
                 for (int k = 0; k < N; ++k) p[k] += L.stride[k][d];
                 if (++idx[d] < L.size[d]) break;
