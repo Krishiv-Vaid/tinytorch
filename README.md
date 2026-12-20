@@ -45,7 +45,7 @@ for (auto& [x, y] : batches) {
   Tensors that outlive their arena scope stay valid.
 - **Tested hard.** 68 test cases with 10 300 assertions. Clean under AddressSanitizer,
   UndefinedBehaviorSanitizer and LeakSanitizer, and with GCC and Clang at `-Werror`.
-  Tested with and without OpenMP, with the portable kernel alone, and on macOS arm64 in CI.
+  Tested with and without OpenMP, with the portable kernel alone, and on arm64 Linux in CI.
 
 ## Build
 
