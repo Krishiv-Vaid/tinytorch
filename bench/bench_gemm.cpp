@@ -40,7 +40,7 @@ void run(const std::vector<Shape3>& shapes, int threads, bool csv, const std::st
 
     if (csv) {
         std::printf("type,threads,shape,m,n,k");
-        for (auto k : kernels) std::printf(",%s", tt::gemm_kernel_name(k));
+        for (auto k : kernels) std::printf(",%s", tt::gemm_kernel_name(k, sizeof(T) == 8));
 #ifdef TT_HAVE_OPENBLAS
         std::printf(",openblas");
 #endif
@@ -48,7 +48,7 @@ void run(const std::vector<Shape3>& shapes, int threads, bool csv, const std::st
     } else {
         std::printf("\n%s, %d thread%s, GFLOP/s (higher is better)\n\n| shape | M x N x K |", type, threads,
                     threads == 1 ? "" : "s");
-        for (auto k : kernels) std::printf(" %s |", tt::gemm_kernel_name(k));
+        for (auto k : kernels) std::printf(" %s |", tt::gemm_kernel_name(k, sizeof(T) == 8));
 #ifdef TT_HAVE_OPENBLAS
         std::printf(" OpenBLAS | best TinyTorch / OpenBLAS |");
 #endif

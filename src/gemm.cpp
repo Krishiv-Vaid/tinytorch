@@ -345,9 +345,9 @@ bool set_gemm_kernel(GemmKernel k) {
 
 GemmKernel gemm_kernel() { return detail::resolve(detail::g_requested.load()); }
 
-const char* gemm_kernel_name(GemmKernel k) {
+const char* gemm_kernel_name(GemmKernel k, bool double_precision) {
     if (k == GemmKernel::Auto) k = gemm_kernel();
-    return detail::spec_for<float>(k).name;
+    return double_precision ? detail::spec_for<double>(k).name : detail::spec_for<float>(k).name;
 }
 
 template <class T>

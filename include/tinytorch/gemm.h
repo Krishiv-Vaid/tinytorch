@@ -40,6 +40,8 @@ void gemm_reference(int64_t M, int64_t N, int64_t K, T alpha, const T* A, int64_
 bool set_gemm_kernel(GemmKernel k);
 GemmKernel gemm_kernel();
 bool gemm_kernel_supported(GemmKernel k);
-const char* gemm_kernel_name(GemmKernel k = GemmKernel::Auto);  // Auto = the active one
+// Kernel name with its register tile, e.g. "avx2-fma 6x16" (float) or "avx2-fma 6x8"
+// (double_precision). Auto means the active kernel.
+const char* gemm_kernel_name(GemmKernel k = GemmKernel::Auto, bool double_precision = false);
 
 }  // namespace tt
