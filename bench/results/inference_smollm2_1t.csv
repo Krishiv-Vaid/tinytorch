@@ -1,0 +1,3 @@
+weights,threads,batch,prompt,tokens,prefill_tok_s,ttft_ms,decode_tok_s,token_ms_median,token_ms_p95
+float32,1,1,128,64,292.3,437.85,15.87,63.580,80.266
+int8,1,1,128,64,343.1,373.10,27.02,37.747,47.286

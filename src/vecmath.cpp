@@ -32,10 +32,16 @@ TT_INLINE float mad(float a, float b, float c) {
     else return a * b + c;
 }
 
+// The clamp is a separate pass (see exp_map): with the selects in the same
+// loop as the polynomial, GCC turns them into branches and stops vectorising.
+TT_INLINE float clamp_exp_arg(float x) {
+    const float c = x > 89.0f ? 89.0f : x;  // e^89 overflows float, e^-104 rounds to 0
+    return c < -104.0f ? -104.0f : c;       // NaN passes through both selects
+}
+
+// e^x for x in [-104, 89] (or NaN). Branch free.
 template <bool F>
-TT_INLINE float exp1(float x) {
-    x = x > 89.0f ? 89.0f : x;  // e^89 overflows float, e^-104 rounds to 0
-    x = x < -104.0f ? -104.0f : x;
+TT_INLINE float exp_core(float x) {
     const float magic = 12582912.0f;  // 1.5 * 2^23: adding it rounds to an integer
     const float kf = mad<F>(x, 1.44269504088896341f, magic);
     const int32_t k = std::bit_cast<int32_t>(kf) - std::bit_cast<int32_t>(magic);
@@ -49,72 +55,86 @@ TT_INLINE float exp1(float x) {
     p = mad<F>(p, r, 1.6666665459e-1f);
     p = mad<F>(p, r, 5.0000001201e-1f);
     p = mad<F>(p, r * r, r) + 1.0f;
-    const int32_t h = k >> 1;
+    const int32_t h = k >> 1;  // 2^k in two factors, so k = -150 still reaches the denormals
     return p * std::bit_cast<float>((h + 127) << 23) * std::bit_cast<float>((k - h + 127) << 23);
 }
 
-template <bool F>
-TT_INLINE float tanh1(float x) {
-    const float big = 1.0f - 2.0f / (exp1<F>(2.0f * x) + 1.0f);
-    const float z = x * x;
-    float p = -5.70498872745e-3f;
-    p = mad<F>(p, z, 2.06390887954e-2f);
-    p = mad<F>(p, z, -5.37397155531e-2f);
-    p = mad<F>(p, z, 1.33314422036e-1f);
-    p = mad<F>(p, z, -3.33332819422e-1f);
-    const float small = mad<F>(p * z, x, x);
-    return z < 0.390625f ? small : big;  // |x| < 0.625
+constexpr float kGeluA = 0.7978845608028654f, kGeluC = 0.044715f;
+constexpr int64_t kBlock = 256;
+
+// y[i] = post(x[i], exp(pre(x[i]))), in blocks of three simple loops each.
+// y may alias x exactly.
+template <bool F, class Pre, class Post>
+TT_INLINE void exp_map(int64_t n, const float* x, float* y, const Pre& pre, const Post& post) {
+    float u[kBlock];
+    for (int64_t b = 0; b < n; b += kBlock) {
+        const int64_t m = n - b < kBlock ? n - b : kBlock;
+        for (int64_t i = 0; i < m; ++i) u[i] = clamp_exp_arg(pre(x[b + i]));
+        for (int64_t i = 0; i < m; ++i) u[i] = exp_core<F>(u[i]);
+        for (int64_t i = 0; i < m; ++i) y[b + i] = post(x[b + i], u[i]);
+    }
 }
 
 template <bool F>
-TT_INLINE float sigmoid1(float x) { return 1.0f / (1.0f + exp1<F>(-x)); }
+TT_INLINE void tanh_loop(int64_t n, const float* x, float* y) {
+    // |x| < 0.625: odd polynomial (1 - 2/(e^2x + 1) would cancel); else via exp.
+    float e[kBlock], s[kBlock];
+    for (int64_t b = 0; b < n; b += kBlock) {
+        const int64_t m = n - b < kBlock ? n - b : kBlock;
+        for (int64_t i = 0; i < m; ++i) e[i] = clamp_exp_arg(2.0f * x[b + i]);
+        for (int64_t i = 0; i < m; ++i) e[i] = 1.0f - 2.0f / (exp_core<F>(e[i]) + 1.0f);
+        for (int64_t i = 0; i < m; ++i) {
+            const float v = x[b + i], z = v * v;
+            float p = -5.70498872745e-3f;
+            p = mad<F>(p, z, 2.06390887954e-2f);
+            p = mad<F>(p, z, -5.37397155531e-2f);
+            p = mad<F>(p, z, 1.33314422036e-1f);
+            p = mad<F>(p, z, -3.33332819422e-1f);
+            s[i] = mad<F>(p * z, v, v);
+        }
+        for (int64_t i = 0; i < m; ++i) y[b + i] = x[b + i] * x[b + i] < 0.390625f ? s[i] : e[i];
+    }
+}
 
-constexpr float kGeluA = 0.7978845608028654f, kGeluC = 0.044715f;
-
-// gelu(x) = 0.5 x (1 + tanh(u)) = x * sigmoid(2u). Done in two passes over a
-// small buffer: with the clamp and the exponential in one loop GCC threads the
-// clamp constants through the polynomial as branches and gives up vectorising.
-constexpr int64_t kBlock = 256;
-
-TT_INLINE float gelu_clamp(float x) {  // both tails are saturated beyond +-20
+// gelu(x) = 0.5 x (1 + tanh(u)) = x * sigmoid(2u) = x / (1 + e^(-2u)),
+// u = a (x + c x^3). Beyond |x| = 20 both tails have saturated.
+TT_INLINE float gelu_clamp(float x) {
     const float c = x > 20.0f ? 20.0f : x;
     return c < -20.0f ? -20.0f : c;
 }
-
-template <bool F>
-TT_INLINE void gelu_loop(int64_t n, const float* x, float* y) {
-    float t[kBlock];
-    for (int64_t b = 0; b < n; b += kBlock) {
-        const int64_t m = n - b < kBlock ? n - b : kBlock;
-        for (int64_t i = 0; i < m; ++i) {
-            const float c = gelu_clamp(x[b + i]);
-            t[i] = 2.0f * kGeluA * c * mad<F>(kGeluC, c * c, 1.0f);
-        }
-        for (int64_t i = 0; i < m; ++i) y[b + i] = x[b + i] * sigmoid1<F>(t[i]);
-    }
+TT_INLINE float gelu_neg2u(float x) {
+    const float c = gelu_clamp(x);
+    return -2.0f * kGeluA * c * (kGeluC * c * c + 1.0f);
 }
 
 template <bool F>
 TT_INLINE void gelu_grad_loop(int64_t n, const float* g, const float* x, float* o) {
-    float t[kBlock], w[kBlock];
+    float e[kBlock];
     for (int64_t b = 0; b < n; b += kBlock) {
         const int64_t m = n - b < kBlock ? n - b : kBlock;
+        for (int64_t i = 0; i < m; ++i) e[i] = clamp_exp_arg(gelu_neg2u(x[b + i]));
+        for (int64_t i = 0; i < m; ++i) e[i] = exp_core<F>(e[i]);
         for (int64_t i = 0; i < m; ++i) {
-            const float c = gelu_clamp(x[b + i]), c2 = c * c;
-            t[i] = 2.0f * kGeluA * c * mad<F>(kGeluC, c2, 1.0f);
-            w[i] = 2.0f * kGeluA * c * mad<F>(3.0f * kGeluC, c2, 1.0f);  // x * d(2u)/dx
-        }
-        for (int64_t i = 0; i < m; ++i) {
-            const float s = sigmoid1<F>(t[i]);
-            o[b + i] = g[b + i] * (s + s * (1.0f - s) * w[i]);
+            const float c = gelu_clamp(x[b + i]), c2 = c * c, s = 1.0f / (1.0f + e[i]);
+            const float w = 2.0f * kGeluA * c * mad<F>(3.0f * kGeluC, c2, 1.0f);  // x * d(2u)/dx
+            o[b + i] = g[b + i] * (s + s * (1.0f - s) * w);
         }
     }
 }
 
 template <bool F>
-TT_INLINE float silu_d1(float x) {
-    const float s = sigmoid1<F>(x);
-    return s * (1.0f + (x < -104.0f ? 0.0f : x) * (1.0f - s));
+TT_INLINE void silu_grad_loop(int64_t n, const float* g, const float* x, float* o) {
+    float e[kBlock];
+    for (int64_t b = 0; b < n; b += kBlock) {
+        const int64_t m = n - b < kBlock ? n - b : kBlock;
+        for (int64_t i = 0; i < m; ++i) e[i] = clamp_exp_arg(-x[b + i]);
+        for (int64_t i = 0; i < m; ++i) e[i] = exp_core<F>(e[i]);
+        for (int64_t i = 0; i < m; ++i) {
+            const float v = x[b + i], s = 1.0f / (1.0f + e[i]);
+            const float vc = v < -104.0f ? 0.0f : v;  // s == 0 there; avoids 0 * -inf
+            o[b + i] = g[b + i] * s * (1.0f + vc * (1.0f - s));
+        }
+    }
 }
 
 // Reductions keep 16 independent partial sums, which is what lets them vectorise
@@ -136,7 +156,7 @@ TT_INLINE double reduce(int64_t n, const G& term) {
 
 template <bool F>
 TT_INLINE double exp_shift_sum1(int64_t n, const float* x, float shift, float* y) {
-    for (int64_t i = 0; i < n; ++i) y[i] = exp1<F>(x[i] - shift);
+    exp_map<F>(n, x, y, [shift](float v) TT_INLINE_LAMBDA { return v - shift; }, [](float, float e) TT_INLINE_LAMBDA { return e; });
     return reduce(n, [y](int64_t i) TT_INLINE_LAMBDA { return double(y[i]); });
 }
 
@@ -185,13 +205,13 @@ TT_INLINE void dot4_i8_loop(int64_t n, const float* x, const int8_t* w, int64_t 
 
 #define TT_DEFINE(NS, ATTR, F)                                                                                    \
     namespace NS {                                                                                                \
-    ATTR void exp_(int64_t n, const float* x, float* y) { for (int64_t i = 0; i < n; ++i) y[i] = exp1<F>(x[i]); }  \
-    ATTR void tanh_(int64_t n, const float* x, float* y) { for (int64_t i = 0; i < n; ++i) y[i] = tanh1<F>(x[i]); } \
-    ATTR void sigmoid_(int64_t n, const float* x, float* y) { for (int64_t i = 0; i < n; ++i) y[i] = sigmoid1<F>(x[i]); } \
-    ATTR void gelu_(int64_t n, const float* x, float* y) { gelu_loop<F>(n, x, y); } \
-    ATTR void silu_(int64_t n, const float* x, float* y) { for (int64_t i = 0; i < n; ++i) y[i] = x[i] * sigmoid1<F>(x[i]); } \
+    ATTR void exp_(int64_t n, const float* x, float* y) { exp_map<F>(n, x, y, [](float v) TT_INLINE_LAMBDA { return v; }, [](float, float e) TT_INLINE_LAMBDA { return e; }); }  \
+    ATTR void tanh_(int64_t n, const float* x, float* y) { tanh_loop<F>(n, x, y); } \
+    ATTR void sigmoid_(int64_t n, const float* x, float* y) { exp_map<F>(n, x, y, [](float v) TT_INLINE_LAMBDA { return -v; }, [](float, float e) TT_INLINE_LAMBDA { return 1.0f / (1.0f + e); }); } \
+    ATTR void gelu_(int64_t n, const float* x, float* y) { exp_map<F>(n, x, y, [](float v) TT_INLINE_LAMBDA { return gelu_neg2u(v); }, [](float v, float e) TT_INLINE_LAMBDA { return v / (1.0f + e); }); } \
+    ATTR void silu_(int64_t n, const float* x, float* y) { exp_map<F>(n, x, y, [](float v) TT_INLINE_LAMBDA { return -v; }, [](float v, float e) TT_INLINE_LAMBDA { return v / (1.0f + e); }); } \
     ATTR void gelu_g(int64_t n, const float* g, const float* x, float* o) { gelu_grad_loop<F>(n, g, x, o); } \
-    ATTR void silu_g(int64_t n, const float* g, const float* x, float* o) { for (int64_t i = 0; i < n; ++i) o[i] = g[i] * silu_d1<F>(x[i]); } \
+    ATTR void silu_g(int64_t n, const float* g, const float* x, float* o) { silu_grad_loop<F>(n, g, x, o); } \
     ATTR float max_(int64_t n, const float* x) { return max1(n, x); }                                              \
     ATTR double ess_(int64_t n, const float* x, float s, float* y) { return exp_shift_sum1<F>(n, x, s, y); }        \
     ATTR double sum_(int64_t n, const float* x) { return reduce(n, [x](int64_t i) TT_INLINE_LAMBDA { return double(x[i]); }); } \

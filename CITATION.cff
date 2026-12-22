@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "If you use TinyTorch, please cite it as below."
+title: "TinyTorch: a deep learning framework from scratch in C++20"
+type: software
+authors:
+  - family-names: Vaid
+    given-names: Krishiv
+repository-code: "https://github.com/krishiv-vaid/tinytorch"
+license: MIT
+version: 1.1.0
+date-released: 2026-12-22
