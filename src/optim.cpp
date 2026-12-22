@@ -34,6 +34,8 @@ Optimizer::Optimizer(std::vector<Tensor> params, double lr) : params_(std::move(
     for (auto& p : params_) {
         TT_CHECK(p.defined() && p.requires_grad() && p.is_leaf(), "optimizer parameters must be leaf tensors that require grad");
         TT_CHECK(p.is_contiguous(), "optimizer parameters must be contiguous");
+        for (auto* q = params_.data(); q != &p; ++q)
+            TT_CHECK(!q->is_same(p), "the same parameter was passed to the optimizer twice");
     }
 }
 
@@ -135,7 +137,9 @@ double clip_grad_norm(const std::vector<Tensor>& params, double max_norm) {
     for (auto& p : params) {
         const Tensor g = p.grad();
         if (!g.defined()) continue;
-        for (float x : g.to_vector()) total += double(x) * double(x);
+        const Tensor gc = g.contiguous();
+        const float* gp = gc.data();
+        for (int64_t i = 0; i < gc.numel(); ++i) total += double(gp[i]) * double(gp[i]);
     }
     total = std::sqrt(total);
     if (total > max_norm && total > 0) {

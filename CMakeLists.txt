@@ -84,4 +84,15 @@ install(TARGETS tinytorch EXPORT TinyTorchTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/tinytorch DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+include(CMakePackageConfigHelpers)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/TinyTorchConfig.cmake
+"include(CMakeFindDependencyMacro)
+if(\"${OpenMP_CXX_FOUND}\")
+  find_dependency(OpenMP COMPONENTS CXX)
+endif()
+include(\"\${CMAKE_CURRENT_LIST_DIR}/TinyTorchTargets.cmake\")
+")
+write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/TinyTorchConfigVersion.cmake COMPATIBILITY SameMajorVersion)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/TinyTorchConfig.cmake ${CMAKE_CURRENT_BINARY_DIR}/TinyTorchConfigVersion.cmake
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/TinyTorch)
 install(EXPORT TinyTorchTargets NAMESPACE TinyTorch:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/TinyTorch)

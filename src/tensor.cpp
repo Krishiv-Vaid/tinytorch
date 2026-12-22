@@ -183,7 +183,9 @@ template <class T>
 TensorT<T> TensorT<T>::empty(const Shape& shape, bool requires_grad) {
     for (int64_t s : shape) TT_CHECK(s >= 0, "negative dimension in shape ", tt::to_string(shape));
     auto impl = std::make_shared<TensorImpl<T>>();
-    impl->storage = Storage::create(size_t(tt::numel(shape)) * sizeof(T));
+    const int64_t n = tt::numel(shape);
+    TT_CHECK(n <= int64_t(PTRDIFF_MAX / sizeof(T)), "shape ", tt::to_string(shape), " needs more bytes than a pointer can address");
+    impl->storage = Storage::create(size_t(n) * sizeof(T));
     impl->shape = shape;
     impl->strides = contiguous_strides(shape);
     impl->requires_grad = requires_grad;
@@ -584,6 +586,14 @@ template <class T>
 void check_inplace(const TensorT<T>& t, const char* op) {
     TT_CHECK(!(t.requires_grad() && GradMode::enabled()), op,
              " on a tensor that requires grad; wrap it in tt::NoGradGuard");
+    TT_CHECK(!has_internal_overlap(t.shape(), t.strides()), op,
+             " on a tensor whose elements share memory (an expanded view); clone() it first");
+}
+// Writing a tracked tensor into an untracked one would silently cut the graph.
+template <class T>
+void check_source(const TensorT<T>& src, const char* op) {
+    TT_CHECK(!(src.requires_grad() && GradMode::enabled()), op,
+             " from a tensor that requires grad is not recorded by autograd; detach() the source or use NoGradGuard");
 }
 }  // namespace
 
@@ -598,6 +608,7 @@ TensorT<T>& TensorT<T>::fill_(T value) {
 template <class T>
 TensorT<T>& TensorT<T>::copy_(const TensorT& src_in) {
     check_inplace(*this, "copy_");
+    check_source(src_in, "copy_");
     TensorT src = shares_storage(src_in) ? src_in.detach().clone() : src_in;
     const Strides ss = broadcast_strides(src.shape(), src.strides(), shape());
     detail::map1<T>(shape(), data(), strides().data(), src.data(), ss.data(), [](T x) { return x; });
@@ -608,6 +619,7 @@ TensorT<T>& TensorT<T>::copy_(const TensorT& src_in) {
 template <class T>
 TensorT<T>& TensorT<T>::add_(const TensorT& other_in, T alpha) {
     check_inplace(*this, "add_");
+    check_source(other_in, "add_");
     TensorT other = shares_storage(other_in) && !other_in.is_same(*this) ? other_in.detach().clone() : other_in;
     const Strides so = broadcast_strides(other.shape(), other.strides(), shape());
     detail::map2<T>(shape(), data(), strides().data(), data(), strides().data(), other.data(), so.data(),

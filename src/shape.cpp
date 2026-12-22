@@ -1,5 +1,6 @@
 #include "tinytorch/shape.h"
 
+#include <algorithm>
 #include <sstream>
 
 #include "tinytorch/error.h"
@@ -8,7 +9,12 @@ namespace tt {
 
 int64_t numel(const Shape& shape) {
     int64_t n = 1;
-    for (int64_t s : shape) n *= s;
+    for (int64_t s : shape) {
+        // Zero wins over overflow: [2^40, 2^40, 0] is a valid empty shape.
+        if (s == 0) return 0;
+        if (n > 0 && __builtin_mul_overflow(n, s, &n)) n = -1;
+    }
+    TT_CHECK(n >= 0, "shape ", to_string(shape), " has more than 2^63 - 1 elements or a negative size");
     return n;
 }
 
@@ -17,7 +23,9 @@ Strides contiguous_strides(const Shape& shape) {
     int64_t acc = 1;
     for (size_t i = shape.size(); i-- > 0;) {
         st[i] = acc;
-        acc *= shape[i];
+        // Only an empty shape can overflow here (numel() rejects the others),
+        // and its strides are never used to form an address.
+        if (__builtin_mul_overflow(acc, std::max<int64_t>(shape[i], 1), &acc)) acc = 0;
     }
     return st;
 }
@@ -56,6 +64,24 @@ Strides broadcast_strides(const Shape& shape, const Strides& strides, const Shap
         out[lead + i] = (s == 1 && t != 1) ? 0 : strides[i];
     }
     return out;
+}
+
+bool has_internal_overlap(const Shape& shape, const Strides& strides) {
+    // Sort dims by |stride|; indices cannot collide if every stride steps past
+    // everything the smaller-stride dims can reach. View ops only ever produce
+    // layouts for which this sufficient condition is also necessary.
+    std::vector<std::pair<int64_t, int64_t>> dims;
+    for (size_t i = 0; i < shape.size(); ++i) {
+        if (shape[i] == 0) return false;
+        if (shape[i] > 1) dims.emplace_back(strides[i] < 0 ? -strides[i] : strides[i], shape[i]);
+    }
+    std::sort(dims.begin(), dims.end());
+    int64_t reach = 0;
+    for (auto [st, n] : dims) {
+        if (st <= reach) return true;
+        reach += st * (n - 1);
+    }
+    return false;
 }
 
 int64_t normalize_dim(int64_t dim, int64_t ndim) {
@@ -103,7 +129,7 @@ Shape infer_shape(Shape target, int64_t n) {
             infer = static_cast<int64_t>(i);
         } else {
             TT_CHECK(target[i] >= 0, "invalid size ", target[i], " in ", to_string(target));
-            known *= target[i];
+            TT_CHECK(!__builtin_mul_overflow(known, target[i], &known), "shape ", to_string(target), " overflows");
         }
     }
     if (infer >= 0) {

@@ -180,6 +180,8 @@ TensorT<T> rdiv_scalar(const TensorT<T>& a, T s) {
 template <class T>
 TensorT<T> pow(const TensorT<T>& a, T e) {
     if (e == T(2)) return square(a);
+    if (e == T(0))  // d/dx x^0 is 0 everywhere, including x = 0 where e * x^(e-1) is 0 * inf
+        return unary_linear(a, "PowBackward", [](T) { return T(1); }, T(0));
     return unary_in(a, "PowBackward", [e](T x) { return std::pow(x, e); },
                     [e](T x) { return e * std::pow(x, e - T(1)); });
 }
@@ -230,9 +232,10 @@ TensorT<T> leaky_relu(const TensorT<T>& a, T slope) {
                     [slope](T x) { return x > T(0) ? T(1) : slope; });
 }
 namespace {
-// tanh(u) = 1 - 2 / (exp(2u) + 1): exact up to rounding, saturates correctly
-// for large |u|, and std::exp is several times cheaper than std::tanh (and
-// vectorisable), which matters in GELU-heavy networks.
+// tanh(u) = 1 - 2 / (exp(2u) + 1): accurate to an ulp of 1 (absolute, not
+// relative: it cancels near u = 0), saturates correctly for large |u|, and
+// std::exp is several times cheaper than std::tanh. GELU only uses 1 + tanh,
+// where absolute accuracy is what counts.
 template <class T>
 inline T tanh_via_exp(T u) {
     return T(1) - T(2) / (std::exp(T(2) * u) + T(1));
@@ -247,6 +250,9 @@ TensorT<T> gelu(const TensorT<T>& a) {
         a, "GeluBackward",
         [](T x) { return T(0.5) * x * (T(1) + tanh_via_exp(k * (x + c * x * x * x))); },
         [](T x) {
+            // Saturated: the derivative is exactly 0 or 1, and du would overflow.
+            if (x > T(20)) return T(1);
+            if (x < T(-20)) return T(0);
             const T th = tanh_via_exp(k * (x + c * x * x * x));
             const T du = k * (T(1) + T(3) * c * x * x);
             return T(0.5) * (T(1) + th) + T(0.5) * x * (T(1) - th * th) * du;
@@ -273,7 +279,7 @@ TensorT<T> sigmoid(const TensorT<T>& a) {
 }
 template <class T>
 TensorT<T> tanh(const TensorT<T>& a) {
-    return unary_out(a, "TanhBackward", [](T x) { return tanh_via_exp(x); }, [](T y) { return T(1) - y * y; });
+    return unary_out(a, "TanhBackward", [](T x) { return std::tanh(x); }, [](T y) { return T(1) - y * y; });
 }
 template <class T>
 TensorT<T> clamp(const TensorT<T>& a, T lo, T hi) {

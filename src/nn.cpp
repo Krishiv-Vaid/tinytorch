@@ -4,6 +4,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <set>
 #include <ostream>
 #include <sstream>
 
@@ -11,7 +12,7 @@ namespace tt::nn {
 
 // ---------------------------------------------------------------- Module
 
-Tensor& Module::register_parameter(std::string name, Tensor t) {
+Tensor Module::register_parameter(std::string name, Tensor t) {
     t.requires_grad_(true);
     params_.emplace_back(std::move(name), std::move(t));
     return params_.back().second;
@@ -31,7 +32,9 @@ std::vector<std::pair<std::string, Tensor>> Module::named_parameters() const {
 
 std::vector<Tensor> Module::parameters() const {
     std::vector<Tensor> out;
-    for (auto& [n, t] : named_parameters()) out.push_back(t);
+    std::set<const void*> seen;
+    for (auto& [n, t] : named_parameters())
+        if (seen.insert(t.impl_ptr().get()).second) out.push_back(t);
     return out;
 }
 
@@ -118,10 +121,18 @@ void Module::load(const std::string& path) {
     const auto count = get<uint64_t>(is);
     TT_CHECK(count == by_name.size(), "load: file has ", count, " tensors, module has ", by_name.size());
     NoGradGuard ng;
+    // Everything is validated and read before any parameter changes, so a bad
+    // file leaves the module as it was.
+    std::map<std::string, Tensor> loaded;
     for (uint64_t i = 0; i < count; ++i) {
-        std::string name(get<uint32_t>(is), '\0');
+        const auto name_len = get<uint32_t>(is);
+        TT_CHECK(name_len <= 4096, "load: corrupt file (parameter name of ", name_len, " bytes)");
+        std::string name(name_len, '\0');
         is.read(name.data(), std::streamsize(name.size()));
-        Shape shape(get<uint32_t>(is));
+        TT_CHECK(is.good(), "load: unexpected end of file");
+        const auto ndim = get<uint32_t>(is);
+        TT_CHECK(ndim <= 16, "load: corrupt file (", ndim, "-d tensor)");
+        Shape shape(ndim);
         for (auto& s : shape) s = get<int64_t>(is);
         auto it = by_name.find(name);
         TT_CHECK(it != by_name.end(), "load: unexpected parameter '", name, "'");
@@ -130,8 +141,9 @@ void Module::load(const std::string& path) {
         std::vector<float> v(size_t(numel(shape)));
         is.read(reinterpret_cast<char*>(v.data()), std::streamsize(v.size() * sizeof(float)));
         TT_CHECK(is.good(), "load: unexpected end of file");
-        it->second.copy_(Tensor::from(v, shape));
+        TT_CHECK(loaded.emplace(name, Tensor::from(v, shape)).second, "load: duplicate parameter '", name, "'");
     }
+    for (auto& [name, t] : loaded) by_name[name].copy_(t);
 }
 
 // ---------------------------------------------------------------- init

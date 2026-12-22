@@ -11,7 +11,7 @@ namespace tt {
 using Shape = std::vector<int64_t>;
 using Strides = std::vector<int64_t>;
 
-// Number of elements (1 for a 0-d shape).
+// Number of elements (1 for a 0-d shape). Throws if the product overflows.
 int64_t numel(const Shape& shape);
 
 // Row-major (C order) strides for `shape`, in elements.
@@ -26,6 +26,10 @@ Shape broadcast_shapes(const Shape& a, const Shape& b);
 // Strides that view a tensor of (shape, strides) as `target` by broadcasting
 // (size-1 and missing leading dimensions get stride 0). No data moves.
 Strides broadcast_strides(const Shape& shape, const Strides& strides, const Shape& target);
+
+// True if two different indices can address the same element (e.g. an expanded
+// tensor). In-place operations refuse to write to such tensors.
+bool has_internal_overlap(const Shape& shape, const Strides& strides);
 
 // Wraps negative dims (-1 = last); throws if out of range.
 int64_t normalize_dim(int64_t dim, int64_t ndim);

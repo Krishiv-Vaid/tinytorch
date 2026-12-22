@@ -168,6 +168,7 @@ template <class T>
 TensorT<T> nll_loss(const TensorT<T>& logp, const std::vector<int64_t>& targets) {
     TT_CHECK(logp.dim() == 2, "nll_loss: input must be [N, C]");
     const int64_t N = logp.size(0), C = logp.size(1);
+    TT_CHECK(N > 0, "nll_loss: empty batch");
     check_targets(targets, N, C);
     double total = 0;
     for (int64_t i = 0; i < N; ++i) total -= logp.at({i, targets[size_t(i)]});
@@ -403,7 +404,9 @@ TensorT<T> conv2d(const TensorT<T>& x_in, const TensorT<T>& w_in, const TensorT<
                stride, padding, 0, 0};
     g.OH = (g.H + 2 * g.P - g.KH) / g.S + 1;
     g.OW = (g.W + 2 * g.P - g.KW) / g.S + 1;
-    TT_CHECK(g.OH > 0 && g.OW > 0, "conv2d: kernel larger than padded input");
+    // Checked on the sizes themselves: (H + 2P - KH) / S rounds -1 / 2 up to 0.
+    TT_CHECK(g.KH > 0 && g.KW > 0 && g.H + 2 * g.P >= g.KH && g.W + 2 * g.P >= g.KW,
+             "conv2d: kernel larger than padded input");
     if (bias.defined()) TT_CHECK(bias.shape() == Shape{g.O}, "conv2d: bias must be [", g.O, "]");
     const TensorT<T> x = x_in.contiguous(), w = w_in.contiguous();
     const TensorT<T> bc = bias.defined() ? bias.contiguous() : TensorT<T>();

@@ -20,7 +20,9 @@ public:
     virtual Tensor forward(const Tensor& x) = 0;
     Tensor operator()(const Tensor& x) { return forward(x); }
 
-    // Parameters of this module and all submodules, depth first, with dotted names.
+    // Parameters of this module and all submodules, depth first, with dotted
+    // names. A tied parameter is listed under every name it is registered as;
+    // parameters() and num_parameters() count it once, so optimizers do too.
     std::vector<std::pair<std::string, Tensor>> named_parameters() const;
     std::vector<Tensor> parameters() const;
     int64_t num_parameters() const;
@@ -41,7 +43,7 @@ public:
     void load(const std::string& path);
 
 protected:
-    Tensor& register_parameter(std::string name, Tensor t);
+    Tensor register_parameter(std::string name, Tensor t);
     template <class M>
     std::shared_ptr<M> register_module(std::string name, std::shared_ptr<M> m) {
         children_.emplace_back(std::move(name), m);

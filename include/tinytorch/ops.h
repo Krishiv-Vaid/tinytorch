@@ -55,6 +55,8 @@ template <class T> TensorT<T> max(const TensorT<T>& a);
 template <class T> TensorT<T> max(const TensorT<T>& a, int64_t dim, bool keepdim = false);
 template <class T> TensorT<T> min(const TensorT<T>& a, int64_t dim, bool keepdim = false);
 template <class T> TensorT<T> argmax(const TensorT<T>& a, int64_t dim, bool keepdim = false);
+// Same as argmax, as exact integers in row-major order of the remaining dims.
+template <class T> std::vector<int64_t> argmax_indices(const TensorT<T>& a, int64_t dim);
 template <class T> TensorT<T> logsumexp(const TensorT<T>& a, int64_t dim, bool keepdim = false);
 // Sums `a` down to `shape` (the inverse of broadcasting `shape` up to a.shape()).
 template <class T> TensorT<T> sum_to(const TensorT<T>& a, const Shape& shape);

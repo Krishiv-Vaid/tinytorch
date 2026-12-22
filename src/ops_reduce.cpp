@@ -127,7 +127,23 @@ TensorT<T> sum_kernel(const TensorT<T>& a, const std::vector<bool>& mask) {
     } else {
         // Strategy B: the innermost dim is kept. Walk the input in memory
         // order and add each row into the (stride-0 along reduced dims) output.
+        // Runs of fewer than 2^12 additions go straight to T; longer ones are
+        // summed in double and rounded once.
         const Strides os = broadcast_strides(out.shape(), out.strides(), s);
+        if (sizeof(T) < sizeof(double) && a.numel() / std::max<int64_t>(out.numel(), 1) >= 4096) {
+            std::vector<double> wide(size_t(out.numel()), 0.0);
+            // Byte offsets of T outputs map 1:1 onto elements of `wide`.
+            const T* o0 = out.data();
+            detail::strided_for<2, T>(
+                s, {out.data(), const_cast<T*>(a.data())}, {os.data(), st.data()},
+                [&](int64_t n, std::array<T*, 2> p, std::array<int64_t, 2> q) {
+                    double* w = wide.data() + (p[0] - o0);
+                    for (int64_t i = 0; i < n; ++i) w[i * q[0]] += double(p[1][i * q[1]]);
+                },
+                std::numeric_limits<int64_t>::max());
+            for (size_t i = 0; i < wide.size(); ++i) out.data()[i] = T(wide[i]);
+            return out;
+        }
         detail::strided_for<2, T>(
             s, {out.data(), const_cast<T*>(a.data())}, {os.data(), st.data()},
             [](int64_t n, std::array<T*, 2> p, std::array<int64_t, 2> q) {
@@ -278,10 +294,24 @@ TensorT<T> max(const TensorT<T>& a) {
 template <class T>
 TensorT<T> argmax(const TensorT<T>& a, int64_t dim, bool keepdim) {
     dim = normalize_dim(dim, a.dim());
+    if (a.dim() > 0)
+        TT_CHECK(a.size(dim) - 1 <= (int64_t(1) << std::numeric_limits<T>::digits), "argmax: indices along a dimension of size ",
+                 a.size(dim), " are not exactly representable in the tensor's dtype; use argmax_indices");
     std::vector<int64_t> winners;
     TensorT<T> idx;
     extreme_along(a.detach(), dim, true, winners, &idx);
     return keepdim ? idx : idx.squeeze(dim);
+}
+
+template <class T>
+std::vector<int64_t> argmax_indices(const TensorT<T>& a, int64_t dim) {
+    if (a.dim() == 0) return {0};
+    dim = normalize_dim(dim, a.dim());
+    std::vector<int64_t> winners;
+    extreme_along(a.detach(), dim, true, winners, static_cast<TensorT<T>*>(nullptr));
+    const int64_t stride = contiguous_strides(a.shape())[size_t(dim)], n = a.size(dim);
+    for (auto& w : winners) w = w / stride % n;
+    return winners;
 }
 
 template <class T>
@@ -383,6 +413,7 @@ TensorT<T> stack(const std::vector<TensorT<T>>& ts, int64_t dim) {
     template TensorT<T> max(const TensorT<T>&, int64_t, bool);                           \
     template TensorT<T> min(const TensorT<T>&, int64_t, bool);                           \
     template TensorT<T> argmax(const TensorT<T>&, int64_t, bool);                        \
+    template std::vector<int64_t> argmax_indices(const TensorT<T>&, int64_t);            \
     template TensorT<T> logsumexp(const TensorT<T>&, int64_t, bool);                     \
     template TensorT<T> sum_to(const TensorT<T>&, const Shape&);                         \
     template TensorT<T> cat(const std::vector<TensorT<T>>&, int64_t);                    \

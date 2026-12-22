@@ -223,7 +223,7 @@ void gemm_impl(int max_threads, int64_t M, int64_t N, int64_t K, T alpha, const 
 
     // Threads: roughly one per 1.5 MFLOP of work, capped by the configured count.
     const double flops = 2.0 * double(M) * double(N) * double(K);
-    int nt = std::max(1, std::min<int>(max_threads, int(flops / 1.5e6)));
+    int nt = std::max(1, int(std::min<double>(max_threads, flops / 1.5e6)));
 
     const int64_t MC = ks.mc;
     ScratchMark scratch;
