@@ -151,6 +151,22 @@ TT_INLINE float max1(int64_t n, const float* x) {
     return m[0];
 }
 
+template <bool F>
+TT_INLINE void dot4_loop(int64_t n, const float* x, const float* y, int64_t st, float* out) {
+    float a[4][2 * kLanes] = {};
+    int64_t i = 0;
+    for (; i + 2 * kLanes <= n; i += 2 * kLanes)
+        for (int j = 0; j < 4; ++j)
+            for (int l = 0; l < 2 * kLanes; ++l) a[j][l] = mad<F>(x[i + l], y[j * st + i + l], a[j][l]);
+    for (int j = 0; j < 4; ++j) {
+        float tail = 0;
+        for (int64_t k = i; k < n; ++k) tail = mad<F>(x[k], y[j * st + k], tail);
+        for (int w = kLanes; w; w /= 2)
+            for (int l = 0; l < w; ++l) a[j][l] += a[j][l + w];
+        out[j] = a[j][0] + tail;
+    }
+}
+
 #define TT_DEFINE(NS, ATTR, F)                                                                                    \
     namespace NS {                                                                                                \
     ATTR void exp_(int64_t n, const float* x, float* y) { for (int64_t i = 0; i < n; ++i) y[i] = exp1<F>(x[i]); }  \
@@ -165,9 +181,10 @@ TT_INLINE float max1(int64_t n, const float* x) {
     ATTR double sum_(int64_t n, const float* x) { return reduce(n, [x](int64_t i) TT_INLINE_LAMBDA { return double(x[i]); }); } \
     ATTR double dot_(int64_t n, const float* x, const float* y) { return reduce(n, [x, y](int64_t i) TT_INLINE_LAMBDA { return double(x[i]) * double(y[i]); }); } \
     ATTR double dev_(int64_t n, const float* x, double m) { return reduce(n, [x, m](int64_t i) TT_INLINE_LAMBDA { const double d = double(x[i]) - m; return d * d; }); } \
+    ATTR void dot4_(int64_t n, const float* x, const float* y, int64_t st, float* o) { dot4_loop<F>(n, x, y, st, o); } \
     ATTR void scale_(int64_t n, float a, float* x) { for (int64_t i = 0; i < n; ++i) x[i] *= a; }                  \
     ATTR void axpy_(int64_t n, float a, const float* x, float* y) { for (int64_t i = 0; i < n; ++i) y[i] = mad<F>(a, x[i], y[i]); } \
-    const Kernels table{#NS, exp_, tanh_, sigmoid_, gelu_, silu_, gelu_g, silu_g, max_, ess_, sum_, dot_, dev_, scale_, axpy_}; \
+    const Kernels table{#NS, exp_, tanh_, sigmoid_, gelu_, silu_, gelu_g, silu_g, max_, ess_, sum_, dot_, dev_, dot4_, scale_, axpy_}; \
     }
 
 TT_DEFINE(baseline, , false)

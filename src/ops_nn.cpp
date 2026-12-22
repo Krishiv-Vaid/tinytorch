@@ -15,6 +15,7 @@
 namespace tt {
 
 using detail::Grads;
+using detail::vjp_by_composition;
 
 namespace {
 
@@ -277,25 +278,6 @@ TensorT<T> dropout(const TensorT<T>& a, T p, bool training) {
         }, true);
     return out;
 }
-
-// ---------------------------------------------------------------- double backward of fused ops
-
-namespace {
-// Vector-Jacobian product of a fused op under create_graph: rebuilds the op from
-// recorded primitives and differentiates that. Slower than the fused kernel but
-// only used for higher-order derivatives.
-template <class T, class F>
-Grads<T> vjp_by_composition(const TensorT<T>& g, const std::vector<TensorT<T>>& inputs, const F& compose) {
-    std::vector<TensorT<T>> wrt;
-    for (auto& t : inputs)
-        if (t.defined() && t.requires_grad()) wrt.push_back(t);
-    const auto r = grad<T>({compose()}, wrt, {g}, {.create_graph = true});
-    Grads<T> out;
-    size_t k = 0;
-    for (auto& t : inputs) out.push_back(t.defined() && t.requires_grad() ? r[k++] : TensorT<T>());
-    return out;
-}
-}  // namespace
 
 // ---------------------------------------------------------------- layer norm
 

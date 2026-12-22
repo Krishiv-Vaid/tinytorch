@@ -1,6 +1,7 @@
 add_executable(tinytorch_tests
   main.cpp
   test_allocator.cpp
+  test_attention.cpp
   test_audit.cpp
   test_autograd.cpp
   test_gemm.cpp

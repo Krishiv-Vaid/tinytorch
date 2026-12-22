@@ -10,11 +10,13 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <type_traits>
 
 #include "gemm_kernels.h"
 #include "parallel.h"
 #include "tinytorch/allocator.h"
 #include "tinytorch/error.h"
+#include "vecmath.h"
 
 namespace tt {
 
@@ -214,6 +216,29 @@ void gemm_impl(int max_threads, int64_t M, int64_t N, int64_t K, T alpha, const 
     if (N <= 64 && M * N * K <= 32 * 32 * 32) {
         small_gemm(M, N, K, alpha, A, rsA, csA, B, rsB, csB, beta, C, rsC, csC);
         return;
+    }
+
+    // Few rows against contiguous columns of B (decoding one token through a
+    // linear layer): packing all of B to use it M times costs more than the
+    // product, so take dot products straight from memory.
+    if constexpr (std::is_same_v<T, float>) {
+        if (M <= 3 && rsB == 1 && csA == 1 && csC == 1) {
+            const vec::Kernels& vk = vec::kernels();
+            const int64_t grain = max_threads > 1 ? std::max<int64_t>(1, 65536 / std::max<int64_t>(K * M, 1)) : N;
+            parallel_for(0, (N + 3) / 4, grain, [&](int64_t b, int64_t e) {
+                for (int64_t j = 4 * b; j < std::min(4 * e, N); j += 4)
+                    for (int64_t i = 0; i < M; ++i) {
+                        float r[4];
+                        const int64_t nj = std::min<int64_t>(4, N - j);
+                        if (nj == 4) vk.dot4(K, A + i * rsA, B + j * csB, csB, r);
+                        else
+                            for (int64_t l = 0; l < nj; ++l) r[l] = float(vk.dot(K, A + i * rsA, B + (j + l) * csB));
+                        float* c = C + i * rsC + j;
+                        for (int64_t l = 0; l < nj; ++l) c[l] = beta == 0.0f ? alpha * r[l] : alpha * r[l] + beta * c[l];
+                    }
+            });
+            return;
+        }
     }
 
     const KernelSpec<T> ks = tuned(spec_for<T>(g_requested.load(std::memory_order_relaxed)));

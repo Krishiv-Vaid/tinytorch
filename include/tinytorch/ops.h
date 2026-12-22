@@ -88,12 +88,35 @@ template <class T> TensorT<T> binary_cross_entropy_with_logits(const TensorT<T>&
 template <class T> TensorT<T> dropout(const TensorT<T>& a, T p, bool training);
 // Normalizes over the last dimension; weight and bias are [D] (optional).
 template <class T> TensorT<T> layer_norm(const TensorT<T>& x, const TensorT<T>& weight, const TensorT<T>& bias, T eps = T(1e-5));
+// x * weight / sqrt(mean(x^2) + eps) over the last dimension; weight is [D] (optional).
+template <class T> TensorT<T> rms_norm(const TensorT<T>& x, const TensorT<T>& weight, T eps = T(1e-6));
 // x [N, C, H, W], weight [O, C, kh, kw], bias [O] (optional).
 template <class T> TensorT<T> conv2d(const TensorT<T>& x, const TensorT<T>& weight, const TensorT<T>& bias = {}, int64_t stride = 1, int64_t padding = 0);
 template <class T> TensorT<T> max_pool2d(const TensorT<T>& x, int64_t kernel, int64_t stride = 0);
 template <class T> TensorT<T> avg_pool2d(const TensorT<T>& x, int64_t kernel, int64_t stride = 0);
 // Rows of weight [V, D] for each index; result is [indices.size(), D].
 template <class T> TensorT<T> embedding(const TensorT<T>& weight, const std::vector<int64_t>& indices);
+// Rotary position embedding of x [..., T, D] (D even). Row t is rotated by angles
+// (offset + t) * base^(-2i/D), pairing element i with i + D/2 (the Hugging Face
+// Llama layout). Angles are cached per (D, base).
+template <class T> TensorT<T> rotary(const TensorT<T>& x, int64_t offset = 0, double base = 10000.0);
+
+struct AttentionOptions {
+    // Query i may only attend to keys j <= i + (Tk - Tq), so with a KV cache the
+    // queries are the last Tq positions.
+    bool causal = false;
+    int64_t query_block = 64, key_block = 256;  // tile sizes (results do not depend on them beyond rounding)
+};
+// Exact scaled dot-product attention softmax(q k^T / sqrt(D)) v.
+//   q [B, H, Tq, D]; k, v [B, Hkv, Tk, D] with Hkv dividing H (grouped-query).
+//   key_mask [B, Tk] (optional): 0 hides a key. A query that can see no key gets 0.
+// The score matrix is never formed: tiles of queries and keys stream through an
+// online softmax (running maximum, sum and output per query), so the extra
+// memory is O(T), not O(T^2), and backward recomputes each tile of probabilities.
+// Follows FlashAttention (Dao et al., 2022), with cache-sized tiles for CPUs.
+template <class T> TensorT<T> attention(const TensorT<T>& q, const TensorT<T>& k, const TensorT<T>& v, const AttentionOptions& opt = {}, const TensorT<T>& key_mask = {});
+// The textbook version, built from matmul and softmax; keeps the T x T matrix.
+template <class T> TensorT<T> attention_reference(const TensorT<T>& q, const TensorT<T>& k, const TensorT<T>& v, const AttentionOptions& opt = {}, const TensorT<T>& key_mask = {});
 // zeros([rows, D]) with out[indices[i]] += src[i]: the adjoint of embedding.
 template <class T> TensorT<T> index_add_rows(const TensorT<T>& src, const std::vector<int64_t>& indices, int64_t rows);
 

@@ -25,6 +25,7 @@ add_library(tinytorch
   src/gemm_x86.cpp
   src/gradcheck.cpp
   src/nn.cpp
+  src/ops_attention.cpp
   src/ops_elementwise.cpp
   src/ops_index.cpp
   src/ops_linalg.cpp
