@@ -13,7 +13,7 @@ gemm = list(csv.DictReader(open(f"{out}/gemm.csv")))
 for r in micro:
     for k in ("mr", "nr", "unroll", "prefetch", "registers", "feasible", "verified"):
         r[k] = int(r[k])
-    r["model"], r["gflops"] = float(r["model"]), float(r["gflops"])
+    r["model"], r["model_v2"], r["gflops"] = float(r["model"]), float(r["model_v2"]), float(r["gflops"])
 
 
 def ranks(v):
@@ -44,8 +44,8 @@ def name(r):
 print("# Kernel autotuning results\n")
 print(f"{len(micro)} generated kernels evaluated; {sum(r['verified'] for r in micro)} passed verification.\n")
 print("## Micro-kernel throughput (kc = 256, panels in cache, 1 thread)\n")
-print("| ISA | kernels | best kernel | best GFLOP/s | model's top pick (measured) | Spearman(model, measured), feasible | spilling tiles: median / feasible median |")
-print("|---|---:|---|---:|---|---:|---:|")
+print("| ISA | kernels | best kernel | best GFLOP/s | model's top pick (measured) | Spearman, model | Spearman, model v2 (post hoc) | spilling tiles: median / feasible median |")
+print("|---|---:|---|---:|---|---:|---:|---:|")
 search = {}
 for isa in ("avx2", "avx512"):
     rs = [r for r in micro if r["isa"] == isa and r["verified"]]
@@ -55,14 +55,16 @@ for isa in ("avx2", "avx512"):
     top = max(rs, key=lambda r: r["model"])
     feas = [r for r in rs if r["feasible"]]
     sp = spearman([r["model"] for r in feas], [r["gflops"] for r in feas])
+    sp2 = spearman([r["model_v2"] for r in feas], [r["gflops"] for r in feas])
     spill = [r["gflops"] for r in rs if not r["feasible"]]
     ratio = statistics.median(spill) / statistics.median(r["gflops"] for r in feas) if spill else float("nan")
-    print(f"| {isa} | {len(rs)} | {name(best)} | {best['gflops']:.1f} | {name(top)} ({top['gflops']:.1f}, {top['gflops'] / best['gflops']:.0%}) | {sp:.2f} | {ratio:.2f} |")
+    print(f"| {isa} | {len(rs)} | {name(best)} | {best['gflops']:.1f} | {name(top)} ({top['gflops']:.1f}, {top['gflops'] / best['gflops']:.0%}) | {sp:.2f} | {sp2:.2f} | {ratio:.2f} |")
 
     # Evaluations until a kernel within 2% of the best is found.
     target = 0.98 * best["gflops"]
     by_model = sorted(rs, key=lambda r: -r["model"])
     model_evals = next(i + 1 for i, r in enumerate(by_model) if r["gflops"] >= target)
+    model2_evals = next(i + 1 for i, r in enumerate(sorted(rs, key=lambda r: -r["model_v2"])) if r["gflops"] >= target)
     pruned = [r for r in rs if r["feasible"] and r["mr"] * r["nr"] // (16 if isa == "avx512" else 8) >= 8]
     rng = random.Random(0)
     rand = []
@@ -76,12 +78,12 @@ for isa in ("avx2", "avx512"):
         rng.shuffle(order)
         hit = next((i + 1 for i, r in enumerate(order) if r["gflops"] >= target), None)
         rand_pruned.append(hit if hit else len(pruned) + 1)
-    search[isa] = (len(rs), model_evals, statistics.median(rand), sorted(rand)[int(0.9 * len(rand))], len(pruned),
+    search[isa] = (len(rs), f"{model_evals} (v2: {model2_evals})", statistics.median(rand), sorted(rand)[int(0.9 * len(rand))], len(pruned),
                    statistics.median(rand_pruned), sorted(rand_pruned)[int(0.9 * len(rand_pruned))],
                    any(r["gflops"] >= target for r in pruned))
 
 print("\n## Search cost: evaluations until a kernel within 2% of the best is found\n")
-print("| ISA | exhaustive | ordered by the model | random (median / 90th pct.) | analytic pruning, then random (space; median / 90th pct.) |")
+print("| ISA | exhaustive | ordered by the model (v2, post hoc) | random (median / 90th pct.) | analytic pruning, then random (space; median / 90th pct.) |")
 print("|---|---:|---:|---:|---:|")
 for isa, (n, m, rmed, r90, npr, pmed, p90, ok) in search.items():
     note = "" if ok else " (best excluded by pruning)"

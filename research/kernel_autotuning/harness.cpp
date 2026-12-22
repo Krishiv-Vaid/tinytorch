@@ -96,7 +96,7 @@ double gemm_gflops(const Shape& s) {
     std::vector<float> A(size_t(s.m * s.k), 0.5f), B(size_t(s.k * s.n), 0.25f), C(size_t(s.m * s.n));
     const double t = median_seconds([&] {
         tt::gemm_threads<float>(1, s.m, s.n, s.k, 1.0f, A.data(), s.k, 1, B.data(), s.n, 1, 0.0f, C.data(), s.n, 1);
-    }, 5, 0.05);
+    }, 3, 0.03);
     return 2.0 * double(s.m) * double(s.n) * double(s.k) / t * 1e-9;
 }
 
@@ -105,7 +105,7 @@ double gemm_gflops(const Shape& s) {
 int main(int argc, char** argv) {
     if (argc < 3) return 2;
     std::FILE* micro = std::fopen(argv[1], "w");
-    std::fprintf(micro, "id,isa,mr,nr,unroll,prefetch,registers,feasible,model,verified,gflops\n");
+    std::fprintf(micro, "id,isa,mr,nr,unroll,prefetch,registers,feasible,model,model_v2,verified,gflops\n");
     std::mt19937 g(1);
     struct Result {
         size_t id;
@@ -118,8 +118,8 @@ int main(int argc, char** argv) {
         if (!supported(c.isa)) continue;
         const double err = verify(c, g);
         const double gf = err == 0 ? micro_gflops(c) : 0.0;
-        std::fprintf(micro, "%zu,%s,%d,%d,%d,%d,%d,%d,%.5f,%d,%.2f\n", i, c.isa, c.mr, c.nr, c.unroll, c.prefetch, c.registers,
-                     int(c.feasible), c.model, int(err == 0), gf);
+        std::fprintf(micro, "%zu,%s,%d,%d,%d,%d,%d,%d,%.5f,%.5f,%d,%.2f\n", i, c.isa, c.mr, c.nr, c.unroll, c.prefetch, c.registers,
+                     int(c.feasible), c.model, c.model_v2, int(err == 0), gf);
         if (err != 0) std::fprintf(stderr, "kernel %zu FAILED verification (error %.3g)\n", i, err);
         results.push_back({i, gf});
     }
@@ -141,26 +141,44 @@ int main(int argc, char** argv) {
                                        {128, 128, 128, "square 128", false},    {1024, 1024, 1024, "square 1024", false},
                                        {2048, 2048, 2048, "square 2048", false}, {64, 3136, 288, "conv im2col", false},
                                        {4096, 64, 4096, "tall-skinny", false},  {784, 1024, 256, "MLP dW", false}};
-    std::FILE* gemm = std::fopen(argv[2], "w");
-    std::fprintf(gemm, "kernel,isa,mr,nr,shape,train,gflops\n");
-    auto run_all = [&](const std::string& label, const char* isa, int mr, int nr) {
-        for (const Shape& s : shapes) {
-            const double gf = gemm_gflops(s);
-            std::fprintf(gemm, "%s,%s,%d,%d,%s,%d,%.2f\n", label.c_str(), isa, mr, nr, s.name, int(s.train), gf);
-            std::fflush(gemm);
-        }
+    // Kernels are interleaved: each round measures every kernel on a shape
+    // before moving on, so slow drift in machine speed affects all of them alike.
+    struct Entry {
+        std::string label;
+        const char* isa;
+        int mr, nr;
+        tt::detail::KernelSpec<float> spec;  // fn == nullptr: a hand-written kernel
+        tt::GemmKernel hand;
     };
+    std::vector<Entry> entries;
     for (size_t id : pick) {
         const Candidate& c = kCandidates[id];
         // Same blocking rule as the hand-written kernels: kc 256, an A block of
         // about 168 rows (in L2), B panels of about 4096 columns (in L3).
         const int mc = std::max(c.mr, (168 + c.mr / 2) / c.mr * c.mr), nc = 4096 / c.nr * c.nr;
-        tt::detail::KernelSpec<float> spec{"generated", c.mr, c.nr, mc, 256, nc, c.fn};
-        tt::detail::set_float_kernel_override(&spec);
-        run_all("gen" + std::to_string(id), c.isa, c.mr, c.nr);
-        tt::detail::set_float_kernel_override(nullptr);
+        entries.push_back({"gen" + std::to_string(id), c.isa, c.mr, c.nr, {"generated", c.mr, c.nr, mc, 256, nc, c.fn}, tt::GemmKernel::Auto});
     }
-    for (auto [k, isa] : {std::pair{tt::GemmKernel::Avx512, "avx512"}, {tt::GemmKernel::Avx2, "avx2"}})
-        if (tt::set_gemm_kernel(k)) run_all("handwritten", isa, k == tt::GemmKernel::Avx512 ? 14 : 6, k == tt::GemmKernel::Avx512 ? 32 : 16);
+    if (tt::gemm_kernel_supported(tt::GemmKernel::Avx512)) entries.push_back({"handwritten", "avx512", 14, 32, {}, tt::GemmKernel::Avx512});
+    if (tt::gemm_kernel_supported(tt::GemmKernel::Avx2)) entries.push_back({"handwritten", "avx2", 6, 16, {}, tt::GemmKernel::Avx2});
+    std::vector<std::vector<std::vector<double>>> runs(entries.size(), std::vector<std::vector<double>>(shapes.size()));
+    for (int round = 0; round < 3; ++round)
+        for (size_t s = 0; s < shapes.size(); ++s)
+            for (size_t e = 0; e < entries.size(); ++e) {
+                Entry& en = entries[e];
+                if (en.spec.fn) tt::detail::set_float_kernel_override(&en.spec);
+                else tt::set_gemm_kernel(en.hand);
+                runs[e][s].push_back(gemm_gflops(shapes[s]));
+                tt::detail::set_float_kernel_override(nullptr);
+                tt::set_gemm_kernel(tt::GemmKernel::Auto);
+            }
+    std::FILE* gemm = std::fopen(argv[2], "w");
+    std::fprintf(gemm, "kernel,isa,mr,nr,shape,train,gflops,min,max\n");
+    for (size_t e = 0; e < entries.size(); ++e)
+        for (size_t s = 0; s < shapes.size(); ++s) {
+            auto v = runs[e][s];
+            std::sort(v.begin(), v.end());
+            std::fprintf(gemm, "%s,%s,%d,%d,%s,%d,%.2f,%.2f,%.2f\n", entries[e].label.c_str(), entries[e].isa, entries[e].mr,
+                         entries[e].nr, shapes[s].name, int(shapes[s].train), v[1], v[0], v[2]);
+        }
     std::fclose(gemm);
 }

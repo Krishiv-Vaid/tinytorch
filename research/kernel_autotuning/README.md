@@ -69,7 +69,63 @@ All runs use one thread. `run.sh` reproduces everything; `analyze.py` writes `re
 See [results/summary.md](results/summary.md) for the generated tables and
 `results/*.csv` for raw data. The discussion below refers to those numbers.
 
-RESULTS_PLACEHOLDER
+Two complete runs were made (the second with interleaved whole-product
+timings, after the first showed drift). Both are summarised here; `results/` holds the second.
+
+**Correctness.** All 300 generated kernels matched the double-precision
+reference to within 1e-6 of the natural rounding scale, in both runs.
+
+**Whole products: the hand-written kernels were not beaten.** In the interleaved
+run (geometric mean over the 6 test shapes, GFLOP/s, one thread):
+
+| ISA | hand-written | selected on training shapes | fastest micro-kernel | best generated kernel per shape (oracle) |
+|---|---:|---:|---:|---:|
+| AVX-512 | 102.4 (14x32) | 90.9 (13x32) | 96.4 (14x32) | 106.3 |
+| AVX2 | 68.3 (6x16) | 57.1 (4x16) | 57.1 (4x16) | 71.8 |
+
+Even a perfect per-shape choice among the generated kernels would gain only
+4 to 5% over the hand-written tile, about the noise level. The hand-written
+14x32 and 6x16 tiles are the ones the analytical rules of Low et al. (2016) give.
+This study confirms that conclusion; it does not improve on it.
+
+**Micro-kernel speed is a poor proxy.** Choosing the kernel with the highest
+micro-kernel throughput gave whole-product speed 6% (AVX-512) and 16% (AVX2) below
+the hand-written kernels. With kc = 256 the micro benchmark keeps both panels in
+L1 and ignores packing cost and edge tiles, which differ by tile shape.
+
+**The cost model ranks kernels only moderately, and unreliably on AVX-512.**
+Spearman correlation between predicted and measured micro-kernel throughput
+(feasible tiles): AVX2 0.70 and 0.73 in the two runs; AVX-512 0.04 and 0.46. The
+fastest AVX-512 micro-kernel also changed between identical runs (24x16 at 178
+GFLOP/s, then 14x32 at 198), so on this shared VM single-kernel timings of tens of
+milliseconds do not support fine rankings. A post-hoc revision of the model
+(3 load ports, an L1 footprint penalty) did *not* improve the correlation
+(0.65 and 0.39), so the gap is not explained by those two effects. It is reported as
+a negative result.
+
+**Search cost.** Evaluations needed before a kernel within 2% of the best
+micro-kernel is found (second run; random search simulated from the
+exhaustive data, 5,000 orders):
+
+| ISA | exhaustive | in model order | random, median (90th pct.) | pruned by register/latency rules, then random |
+|---|---:|---:|---:|---:|
+| AVX2 | 108 | 25 | 32 (73) | 16 (36) of 52 |
+| AVX-512 | 192 | 53 | 95 (173) | 74 (133) of 148 |
+
+The two hard constraints (enough registers, at least 8 independent accumulators
+to cover FMA latency) are the useful part of the model: they halve the space
+without removing the best kernel. The continuous score adds little beyond
+that, and on AVX-512 ordering by it is only about as good as random search over
+the pruned space. Tiles that spill a few registers ran at 0.75 to 1.16 of the
+median feasible tile: on this core, a little spilling to L1 costs much less than
+the model's two memory operations per spilled register.
+
+**Conclusion.** For a single-precision GEMM micro-kernel on this core, analytical
+register-tile rules already find a kernel within noise of anything the
+generate-and-measure search found. Where search could plausibly pay off is in
+per-shape selection (the oracle column) and in the dimensions not explored here
+(cache blocking per shape, edge-tile kernels, packing). Those would need a quieter
+machine or many more repetitions to measure gains of a few percent.
 
 ## Limitations
 
