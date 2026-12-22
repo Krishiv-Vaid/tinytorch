@@ -66,6 +66,7 @@ GemmKernel parse_env() {
 }
 
 std::atomic<GemmKernel> g_requested{parse_env()};
+std::atomic<const KernelSpec<float>*> g_float_override{nullptr};
 
 GemmKernel resolve(GemmKernel k) {
     if (k == GemmKernel::Auto || !gemm_kernel_supported(k)) {
@@ -241,7 +242,9 @@ void gemm_impl(int max_threads, int64_t M, int64_t N, int64_t K, T alpha, const 
         }
     }
 
-    const KernelSpec<T> ks = tuned(spec_for<T>(g_requested.load(std::memory_order_relaxed)));
+    KernelSpec<T> ks = tuned(spec_for<T>(g_requested.load(std::memory_order_relaxed)));
+    if constexpr (std::is_same_v<T, float>)
+        if (const KernelSpec<float>* o = g_float_override.load(std::memory_order_acquire)) ks = *o;
     const int MR = ks.mr, NR = ks.nr;
     const int64_t KC = ks.kc;
     const int64_t NC = ks.nc;
@@ -350,6 +353,9 @@ void gemm_impl(int max_threads, int64_t M, int64_t N, int64_t K, T alpha, const 
 }
 
 }  // namespace
+
+void set_float_kernel_override(const KernelSpec<float>* spec) { g_float_override.store(spec, std::memory_order_release); }
+
 }  // namespace detail
 
 bool gemm_kernel_supported(GemmKernel k) {

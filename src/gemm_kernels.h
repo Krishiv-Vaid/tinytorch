@@ -21,6 +21,11 @@ struct KernelSpec {
     MicroKernel<T> fn;
 };
 
+// Research hook: while set, float GEMM uses this kernel and blocking instead of
+// the dispatched one (research/kernel_autotuning evaluates generated kernels in
+// the real driver this way). Not thread safe with concurrent GEMM calls.
+void set_float_kernel_override(const KernelSpec<float>* spec);
+
 bool cpu_has_avx2_fma();
 bool cpu_has_avx512f();
 

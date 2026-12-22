@@ -1,0 +1,26 @@
+1115394 characters (1003854 for training), vocabulary 65, 1816896 parameters, 4 threads
+step   100  train 2.524  val 2.484  (0.29 s/step)
+step   200  train 2.320  val 2.284  (0.27 s/step)
+step   300  train 2.093  val 2.119  (0.27 s/step)
+step   400  train 1.909  val 2.003  (0.27 s/step)
+step   500  train 1.787  val 1.888  (0.27 s/step)
+step   600  train 1.692  val 1.824  (0.27 s/step)
+step   700  train 1.615  val 1.742  (0.28 s/step)
+step   800  train 1.569  val 1.691  (0.28 s/step)
+step   900  train 1.508  val 1.669  (0.29 s/step)
+step  1000  train 1.476  val 1.635  (0.29 s/step)
+step  1100  train 1.434  val 1.605  (0.29 s/step)
+step  1200  train 1.414  val 1.582  (0.30 s/step)
+step  1300  train 1.384  val 1.563  (0.30 s/step)
+step  1400  train 1.362  val 1.555  (0.30 s/step)
+step  1500  train 1.347  val 1.547  (0.30 s/step)
+
+--- sample (temperature 0.8) ---
+?
+
+GREMIO:
+Good morrow, neighbour; or old it but
+Dear the triumphans of the child?
+
+DUKE VINCENTIO:
+Good not the power with them 

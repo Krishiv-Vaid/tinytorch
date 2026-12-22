@@ -1,33 +1,33 @@
 kernel,isa,median_us,min_us,gelem_per_s
-exp,baseline,6218.12,6009.25,0.169
-exp,avx2_fma,938.66,571.70,1.117
-exp,avx512,568.09,509.38,1.846
-exp,std-scalar,3491.48,3424.81,0.300
-tanh,baseline,6249.36,6154.04,0.168
-tanh,avx2_fma,4725.60,4666.52,0.222
-tanh,avx512,890.78,824.06,1.177
-tanh,std-scalar,17910.15,17520.79,0.059
-sigmoid,baseline,5539.61,5409.84,0.189
-sigmoid,avx2_fma,1056.12,700.60,0.993
-sigmoid,avx512,796.44,620.69,1.317
-sigmoid,std-scalar,6350.90,4501.70,0.165
-gelu,baseline,11504.49,7850.72,0.091
-gelu,avx2_fma,2808.16,1617.87,0.373
-gelu,avx512,823.35,688.27,1.274
-gelu,std-scalar,24709.06,22131.86,0.042
-gelu backward,baseline,12625.10,10019.27,0.083
-gelu backward,avx2_fma,3412.81,3123.75,0.307
-gelu backward,avx512,988.82,897.39,1.060
-gelu backward,std-scalar,25188.45,19937.05,0.042
-silu,baseline,8469.62,7636.11,0.124
-silu,avx2_fma,1187.52,718.00,0.883
-silu,avx512,627.71,497.12,1.670
-silu,std-scalar,4395.25,2501.07,0.239
-softmax row (exp+sum),baseline,5942.21,5219.45,0.176
-softmax row (exp+sum),avx2_fma,1242.62,1002.63,0.844
-softmax row (exp+sum),avx512,959.84,705.47,1.092
-softmax row (exp+sum),std-scalar,5756.89,4195.73,0.182
-sum (double acc.),baseline,257.11,214.94,4.078
-sum (double acc.),avx2_fma,174.71,139.55,6.002
-sum (double acc.),avx512,175.95,155.88,5.959
-sum (double acc.),std-scalar,574.70,538.13,1.825
+exp,baseline,1494.65,1266.39,0.702
+exp,avx2_fma,593.94,528.22,1.765
+exp,avx512,406.69,354.32,2.578
+exp,std-scalar,4534.32,3697.02,0.231
+tanh,baseline,4460.10,3640.99,0.235
+tanh,avx2_fma,1847.79,1490.18,0.567
+tanh,avx512,1095.75,677.06,0.957
+tanh,std-scalar,24213.75,22662.05,0.043
+sigmoid,baseline,2903.10,1955.20,0.361
+sigmoid,avx2_fma,1219.36,662.12,0.860
+sigmoid,avx512,760.17,463.98,1.379
+sigmoid,std-scalar,2489.40,2418.26,0.421
+gelu,baseline,2393.72,2326.57,0.438
+gelu,avx2_fma,1792.22,1609.52,0.585
+gelu,avx512,582.69,518.65,1.800
+gelu,std-scalar,18702.07,13299.55,0.056
+gelu backward,baseline,4990.61,3759.15,0.210
+gelu backward,avx2_fma,3117.01,3040.05,0.336
+gelu backward,avx512,823.84,659.27,1.273
+gelu backward,std-scalar,19195.83,18614.08,0.055
+silu,baseline,1835.15,1330.63,0.571
+silu,avx2_fma,725.87,558.12,1.445
+silu,avx512,631.58,390.62,1.660
+silu,std-scalar,4342.58,3702.55,0.241
+softmax row (exp+sum),baseline,2878.52,2685.71,0.364
+softmax row (exp+sum),avx2_fma,1668.75,1337.39,0.628
+softmax row (exp+sum),avx512,1296.55,1206.92,0.809
+softmax row (exp+sum),std-scalar,3852.18,3747.81,0.272
+sum (double acc.),baseline,315.96,266.92,3.319
+sum (double acc.),avx2_fma,274.08,255.03,3.826
+sum (double acc.),avx512,241.62,178.77,4.340
+sum (double acc.),std-scalar,724.90,575.25,1.447
