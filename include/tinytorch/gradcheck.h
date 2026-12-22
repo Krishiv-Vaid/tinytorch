@@ -36,4 +36,9 @@ using GradcheckFn = std::function<TensorD(const std::vector<TensorD>&)>;
 // Inputs that require grad are checked; the others are held constant.
 GradcheckResult gradcheck(const GradcheckFn& f, const std::vector<TensorD>& inputs, GradcheckOptions opt = {});
 
+// Checks second derivatives: applies gradcheck to the backward pass of f itself,
+// as a function of both the inputs and the incoming gradient.
+GradcheckResult gradgradcheck(const GradcheckFn& f, const std::vector<TensorD>& inputs,
+                              GradcheckOptions opt = {.eps = 1e-5, .atol = 1e-5, .rtol = 1e-4});
+
 }  // namespace tt

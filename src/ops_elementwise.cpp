@@ -22,7 +22,7 @@ TensorT<T> add(const TensorT<T>& a, const TensorT<T>& b) {
         Shape sa = a.shape(), sb = b.shape();
         set_history<T>(out, "AddBackward", {&a, &b}, [sa, sb](const TensorT<T>& g) -> Grads<T> {
             return {sum_to(g, sa), sum_to(g, sb)};
-        });
+        }, true);
     }
     return out;
 }
@@ -35,7 +35,7 @@ TensorT<T> sub(const TensorT<T>& a, const TensorT<T>& b) {
         const bool rb = b.requires_grad();
         set_history<T>(out, "SubBackward", {&a, &b}, [sa, sb, rb](const TensorT<T>& g) -> Grads<T> {
             return {sum_to(g, sa), rb ? sum_to(neg(g), sb) : TensorT<T>()};
-        });
+        }, true);
     }
     return out;
 }
@@ -51,7 +51,7 @@ TensorT<T> mul(const TensorT<T>& a, const TensorT<T>& b) {
         set_history<T>(out, "MulBackward", {&a, &b}, [=](const TensorT<T>& g) -> Grads<T> {
             return {ra ? sum_to(mul(g, sb.get()), sha) : TensorT<T>(),
                     rb ? sum_to(mul(g, sa.get()), shb) : TensorT<T>()};
-        });
+        }, true);
     }
     return out;
 }
@@ -67,9 +67,10 @@ TensorT<T> div(const TensorT<T>& a, const TensorT<T>& b) {
             const TensorT<T> bv = sb.get();
             TensorT<T> ga, gb;
             if (ra) ga = sum_to(div(g, bv), sha);
-            if (rb) gb = sum_to(ternary_map(g, sa.get(), bv, [](T gg, T x, T y) { return -gg * x / (y * y); }), shb);
+            if (rb && GradMode::enabled()) gb = sum_to(neg(mul(g, div(sa.get(), square(bv)))), shb);
+            else if (rb) gb = sum_to(ternary_map(g, sa.get(), bv, [](T gg, T x, T y) { return -gg * x / (y * y); }), shb);
             return {ga, gb};
-        });
+        }, true);
     }
     return out;
 }
@@ -89,8 +90,13 @@ static TensorT<T> extremum(const TensorT<T>& a, const TensorT<T>& b, bool is_max
                                if (p == q) return gg * T(0.5);
                                return (is_max ? p > q : p < q) ? gg : T(0);
                            };
+                           if (GradMode::enabled()) {  // linear in g with a locally constant mask
+                               const TensorT<T> one = TensorT<T>::scalar(T(1));
+                               return {sum_to(mul(g, ternary_map(one, x, y, share)), sha),
+                                       sum_to(mul(g, ternary_map(one, y, x, share)), shb)};
+                           }
                            return {sum_to(ternary_map(g, x, y, share), sha), sum_to(ternary_map(g, y, x, share), shb)};
-                       });
+                       }, true);
     }
     return out;
 }
@@ -108,9 +114,13 @@ TensorT<T> where(const TensorT<T>& cond, const TensorT<T>& a, const TensorT<T>& 
         Shape sha = a.shape(), shb = b.shape();
         set_history<T>(out, "WhereBackward", {&a, &b}, [=](const TensorT<T>& g) -> Grads<T> {
             const TensorT<T> c = sc.get();
+            if (GradMode::enabled()) {
+                const TensorT<T> zero = TensorT<T>::scalar(T(0));
+                return {sum_to(where(c, g, zero), sha), sum_to(where(c, zero, g), shb)};
+            }
             return {sum_to(binary_map(g, c, [](T gg, T cc) { return cc != T(0) ? gg : T(0); }), sha),
                     sum_to(binary_map(g, c, [](T gg, T cc) { return cc != T(0) ? T(0) : gg; }), shb)};
-        });
+        }, true);
     }
     return out;
 }
@@ -119,28 +129,38 @@ TensorT<T> where(const TensorT<T>& cond, const TensorT<T>& a, const TensorT<T>& 
 
 namespace {
 
-// Unary op whose derivative is a function of the input: dx = g * d(x).
-template <class T, class F, class D>
-TensorT<T> unary_in(const TensorT<T>& a, const char* name, F f, D d) {
+// Tag: the derivative is piecewise constant, so its own derivative is 0.
+struct LocallyConstant {};
+
+// Unary op whose derivative is a function of the input: dx = g * d(x). `dt` is
+// the same derivative written with recorded ops, used under create_graph.
+template <class T, class F, class D, class DT>
+TensorT<T> unary_in(const TensorT<T>& a, const char* name, F f, D d, DT dt) {
     TensorT<T> out = unary_map(a, f);
     if (any_requires_grad<T>({&a})) {
         Saved<T> sa(a);
-        set_history<T>(out, name, {&a}, [sa, d](const TensorT<T>& g) -> Grads<T> {
+        set_history<T>(out, name, {&a}, [sa, d, dt](const TensorT<T>& g) -> Grads<T> {
+            if (GradMode::enabled()) {
+                if constexpr (std::is_same_v<DT, LocallyConstant>) return {mul(g, unary_map(sa.get(), d))};
+                else return {mul(g, dt(sa.get()))};
+            }
             return {binary_map(g, sa.get(), [d](T gg, T x) { return gg * d(x); })};
-        });
+        }, true);
     }
     return out;
 }
 
 // Unary op whose derivative is a function of the output: dx = g * d(y).
-template <class T, class F, class D>
-TensorT<T> unary_out(const TensorT<T>& a, const char* name, F f, D d) {
+template <class T, class F, class D, class DT>
+TensorT<T> unary_out(const TensorT<T>& a, const char* name, F f, D d, DT dt) {
     TensorT<T> out = unary_map(a, f);
     if (any_requires_grad<T>({&a})) {
-        Saved<T> so(out.detach());  // detached: the output must not own its own graph node
-        set_history<T>(out, name, {&a}, [so, d](const TensorT<T>& g) -> Grads<T> {
+        const detail::SavedOutput<T> so(out);
+        set_history<T>(out, name, {&a}, [so, d, dt](const TensorT<T>& g) -> Grads<T> {
+            if (GradMode::enabled()) return {mul(g, dt(so.get()))};
             return {binary_map(g, so.get(), [d](T gg, T y) { return gg * d(y); })};
-        });
+        }, true);
+        so.attach(out);
     }
     return out;
 }
@@ -152,8 +172,8 @@ TensorT<T> unary_linear(const TensorT<T>& a, const char* name, F f, T c) {
     if (any_requires_grad<T>({&a}))
         set_history<T>(out, name, {&a}, [c](const TensorT<T>& g) -> Grads<T> {
             if (c == T(1)) return {g};
-            return {unary_map(g, [c](T gg) { return gg * c; })};
-        });
+            return {mul_scalar(g, c)};
+        }, true);
     return out;
 }
 
@@ -175,7 +195,8 @@ TensorT<T> rsub_scalar(const TensorT<T>& a, T s) {
 }
 template <class T>
 TensorT<T> rdiv_scalar(const TensorT<T>& a, T s) {
-    return unary_in(a, "RdivScalarBackward", [s](T x) { return s / x; }, [s](T x) { return -s / (x * x); });
+    return unary_in(a, "RdivScalarBackward", [s](T x) { return s / x; }, [s](T x) { return -s / (x * x); },
+                    [s](const TensorT<T>& x) { return rdiv_scalar(square(x), -s); });
 }
 template <class T>
 TensorT<T> pow(const TensorT<T>& a, T e) {
@@ -183,7 +204,8 @@ TensorT<T> pow(const TensorT<T>& a, T e) {
     if (e == T(0))  // d/dx x^0 is 0 everywhere, including x = 0 where e * x^(e-1) is 0 * inf
         return unary_linear(a, "PowBackward", [](T) { return T(1); }, T(0));
     return unary_in(a, "PowBackward", [e](T x) { return std::pow(x, e); },
-                    [e](T x) { return e * std::pow(x, e - T(1)); });
+                    [e](T x) { return e * std::pow(x, e - T(1)); },
+                    [e](const TensorT<T>& x) { return mul_scalar(pow(x, e - T(1)), e); });
 }
 
 // ---------------------------------------------------------------- unary math
@@ -194,42 +216,48 @@ TensorT<T> neg(const TensorT<T>& a) {
 }
 template <class T>
 TensorT<T> exp(const TensorT<T>& a) {
-    return unary_out(a, "ExpBackward", [](T x) { return std::exp(x); }, [](T y) { return y; });
+    return unary_out(a, "ExpBackward", [](T x) { return std::exp(x); }, [](T y) { return y; },
+                     [](const TensorT<T>& y) { return y; });
 }
 template <class T>
 TensorT<T> log(const TensorT<T>& a) {
-    return unary_in(a, "LogBackward", [](T x) { return std::log(x); }, [](T x) { return T(1) / x; });
+    return unary_in(a, "LogBackward", [](T x) { return std::log(x); }, [](T x) { return T(1) / x; },
+                    [](const TensorT<T>& x) { return rdiv_scalar(x, T(1)); });
 }
 template <class T>
 TensorT<T> sqrt(const TensorT<T>& a) {
-    return unary_out(a, "SqrtBackward", [](T x) { return std::sqrt(x); }, [](T y) { return T(0.5) / y; });
+    return unary_out(a, "SqrtBackward", [](T x) { return std::sqrt(x); }, [](T y) { return T(0.5) / y; },
+                     [](const TensorT<T>& y) { return rdiv_scalar(y, T(0.5)); });
 }
 template <class T>
 TensorT<T> abs(const TensorT<T>& a) {
     return unary_in(a, "AbsBackward", [](T x) { return std::abs(x); },
-                    [](T x) { return x > T(0) ? T(1) : (x < T(0) ? T(-1) : T(0)); });
+                    [](T x) { return x > T(0) ? T(1) : (x < T(0) ? T(-1) : T(0)); }, LocallyConstant{});
 }
 template <class T>
 TensorT<T> square(const TensorT<T>& a) {
-    return unary_in(a, "SquareBackward", [](T x) { return x * x; }, [](T x) { return T(2) * x; });
+    return unary_in(a, "SquareBackward", [](T x) { return x * x; }, [](T x) { return T(2) * x; },
+                    [](const TensorT<T>& x) { return mul_scalar(x, T(2)); });
 }
 template <class T>
 TensorT<T> sin(const TensorT<T>& a) {
-    return unary_in(a, "SinBackward", [](T x) { return std::sin(x); }, [](T x) { return std::cos(x); });
+    return unary_in(a, "SinBackward", [](T x) { return std::sin(x); }, [](T x) { return std::cos(x); },
+                    [](const TensorT<T>& x) { return cos(x); });
 }
 template <class T>
 TensorT<T> cos(const TensorT<T>& a) {
-    return unary_in(a, "CosBackward", [](T x) { return std::cos(x); }, [](T x) { return -std::sin(x); });
+    return unary_in(a, "CosBackward", [](T x) { return std::cos(x); }, [](T x) { return -std::sin(x); },
+                    [](const TensorT<T>& x) { return neg(sin(x)); });
 }
 template <class T>
 TensorT<T> relu(const TensorT<T>& a) {
     return unary_in(a, "ReluBackward", [](T x) { return x > T(0) ? x : T(0); },
-                    [](T x) { return x > T(0) ? T(1) : T(0); });
+                    [](T x) { return x > T(0) ? T(1) : T(0); }, LocallyConstant{});
 }
 template <class T>
 TensorT<T> leaky_relu(const TensorT<T>& a, T slope) {
     return unary_in(a, "LeakyReluBackward", [slope](T x) { return x > T(0) ? x : slope * x; },
-                    [slope](T x) { return x > T(0) ? T(1) : slope; });
+                    [slope](T x) { return x > T(0) ? T(1) : slope; }, LocallyConstant{});
 }
 namespace {
 // tanh(u) = 1 - 2 / (exp(2u) + 1): accurate to an ulp of 1 (absolute, not
@@ -256,6 +284,11 @@ TensorT<T> gelu(const TensorT<T>& a) {
             const T th = tanh_via_exp(k * (x + c * x * x * x));
             const T du = k * (T(1) + T(3) * c * x * x);
             return T(0.5) * (T(1) + th) + T(0.5) * x * (T(1) - th * th) * du;
+        },
+        [](const TensorT<T>& x) {
+            const TensorT<T> x2 = square(x), th = tanh(mul_scalar(mul(x, add_scalar(mul_scalar(x2, c), T(1))), k));
+            const TensorT<T> du = mul_scalar(add_scalar(mul_scalar(x2, T(3) * c), T(1)), k);
+            return mul_scalar(add(add_scalar(th, T(1)), mul(mul(x, rsub_scalar(square(th), T(1))), du)), T(0.5));
         });
 }
 template <class T>
@@ -264,6 +297,10 @@ TensorT<T> silu(const TensorT<T>& a) {
                     [](T x) {
                         const T s = T(1) / (T(1) + std::exp(-x));
                         return s * (T(1) + x * (T(1) - s));
+                    },
+                    [](const TensorT<T>& x) {
+                        const TensorT<T> s = sigmoid(x);
+                        return mul(s, add_scalar(mul(x, rsub_scalar(s, T(1))), T(1)));
                     });
 }
 template <class T>
@@ -275,17 +312,19 @@ TensorT<T> sigmoid(const TensorT<T>& a) {
                          const T e = std::exp(x);
                          return e / (T(1) + e);
                      },
-                     [](T y) { return y * (T(1) - y); });
+                     [](T y) { return y * (T(1) - y); },
+                     [](const TensorT<T>& y) { return mul(y, rsub_scalar(y, T(1))); });
 }
 template <class T>
 TensorT<T> tanh(const TensorT<T>& a) {
-    return unary_out(a, "TanhBackward", [](T x) { return std::tanh(x); }, [](T y) { return T(1) - y * y; });
+    return unary_out(a, "TanhBackward", [](T x) { return std::tanh(x); }, [](T y) { return T(1) - y * y; },
+                     [](const TensorT<T>& y) { return rsub_scalar(square(y), T(1)); });
 }
 template <class T>
 TensorT<T> clamp(const TensorT<T>& a, T lo, T hi) {
     TT_CHECK(lo <= hi, "clamp: lo > hi");
     return unary_in(a, "ClampBackward", [lo, hi](T x) { return x < lo ? lo : (x > hi ? hi : x); },
-                    [lo, hi](T x) { return (x >= lo && x <= hi) ? T(1) : T(0); });
+                    [lo, hi](T x) { return (x >= lo && x <= hi) ? T(1) : T(0); }, LocallyConstant{});
 }
 
 // ---------------------------------------------------------------- comparisons

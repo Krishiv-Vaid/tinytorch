@@ -3,6 +3,7 @@
 // Include this header for the whole public API.
 
 #include "tinytorch/allocator.h"
+#include "tinytorch/autograd.h"
 #include "tinytorch/error.h"
 #include "tinytorch/gemm.h"
 #include "tinytorch/gradcheck.h"

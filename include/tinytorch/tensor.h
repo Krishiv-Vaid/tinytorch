@@ -52,6 +52,10 @@ private:
 
 // ---------------------------------------------------------------- impl
 
+// Called with a gradient on its way to a tensor; a defined return value replaces it.
+template <class T>
+using GradHook = std::function<TensorT<T>(const TensorT<T>&)>;
+
 template <class T>
 struct TensorImpl {
     std::shared_ptr<Storage> storage;
@@ -61,6 +65,7 @@ struct TensorImpl {
     bool requires_grad = false;
     std::shared_ptr<TensorImpl> grad;     // accumulated gradient (leaves)
     std::shared_ptr<Node<T>> grad_fn;     // creator (non-leaves)
+    std::vector<GradHook<T>> hooks;       // leaves only; other tensors keep them on grad_fn
 
     T* data() const { return reinterpret_cast<T*>(storage->data()) + offset; }
 };
@@ -85,6 +90,10 @@ struct Node {
     virtual const char* name() const = 0;
 
     std::vector<Edge<T>> next;
+    std::vector<GradHook<T>> hooks;  // run on the gradient of this node's output
+    // True if apply() is itself built from recorded operations when grad mode is
+    // on, so its result can be differentiated again (create_graph).
+    bool twice_differentiable = false;
 };
 
 // Freeing a long chain of nodes through nested shared_ptr destructors would
@@ -203,6 +212,9 @@ public:
     // Backpropagates from this tensor. `grad` defaults to 1 for one-element tensors.
     void backward(const TensorT& grad = TensorT(), bool retain_graph = false) const;
     TensorT detach() const;  // shares storage, no history
+    // Observes (or, by returning a defined tensor, replaces) the gradient that
+    // reaches this tensor during backward, after all paths have been summed.
+    void register_hook(GradHook<T> hook) const;
 
     // ---- views (no copy)
     TensorT view(const Shape& shape) const;     // throws if strides forbid a view
@@ -277,17 +289,45 @@ bool any_requires_grad(std::initializer_list<const TensorT<T>*> inputs) {
     return false;
 }
 
-// Makes `fn` the grad_fn of `out`, with one edge per input (in order).
+// Makes `fn` the grad_fn of `out`, with one edge per input (in order). This is
+// also the extension point for custom operations. Pass twice_differentiable =
+// true only if `fn` uses nothing but recorded ops while grad mode is on;
+// otherwise create_graph refuses the node instead of returning a wrong answer.
 template <class T>
 void set_history(TensorT<T>& out, const char* name, std::initializer_list<const TensorT<T>*> inputs,
-                 BackwardFn<T> fn);
+                 BackwardFn<T> fn, bool twice_differentiable = false);
 template <class T>
 void set_history(TensorT<T>& out, const char* name, const std::vector<TensorT<T>>& inputs,
-                 BackwardFn<T> fn);
+                 BackwardFn<T> fn, bool twice_differentiable = false);
 
 // Runs backward from several roots at once.
 template <class T>
 void backward(const std::vector<TensorT<T>>& roots, const std::vector<TensorT<T>>& grads,
               bool retain_graph = false);
+
+struct GradOptions {
+    bool create_graph = false;  // record the backward pass so the result can be differentiated
+    bool retain_graph = false;  // implied by create_graph
+    bool allow_unused = false;  // undefined result for unreachable inputs instead of an error
+};
+// d(sum of outputs * grad_outputs) / d(inputs). Touches no .grad field and runs
+// only the part of the graph between outputs and inputs, which may be any
+// tensors in the graph. grad_outputs may be empty for one-element outputs.
+template <class T>
+std::vector<TensorT<T>> grad(const std::vector<TensorT<T>>& outputs, const std::vector<TensorT<T>>& inputs,
+                             const std::vector<TensorT<T>>& grad_outputs = {}, GradOptions opt = {});
+
+// While alive on this thread, backward throws at the first node that produces a
+// NaN or Inf gradient and names it.
+class AnomalyGuard {
+public:
+    AnomalyGuard();
+    ~AnomalyGuard();
+    AnomalyGuard(const AnomalyGuard&) = delete;
+    AnomalyGuard& operator=(const AnomalyGuard&) = delete;
+
+private:
+    bool prev_;
+};
 
 }  // namespace tt

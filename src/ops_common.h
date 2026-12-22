@@ -11,6 +11,38 @@ namespace tt::detail {
 template <class T>
 using Grads = std::vector<TensorT<T>>;
 
+// An op's own output, saved for its backward pass. Holding the output itself
+// would make a reference cycle (output -> node -> output), so this keeps a
+// detached alias plus a weak link to the node, and reconnects the two when the
+// backward pass is being recorded (create_graph).
+template <class T>
+class SavedOutput {
+public:
+    explicit SavedOutput(const TensorT<T>& out)
+        : value_(out.detach()), node_(std::make_shared<std::weak_ptr<Node<T>>>()) {}
+    void attach(const TensorT<T>& out) const { *node_ = out.grad_fn(); }
+    TensorT<T> get() const {
+        TensorT<T> v = value_.get();
+        if (!GradMode::enabled()) return v;
+        v = v.detach();
+        v.impl_ptr()->grad_fn = node_->lock();
+        v.impl_ptr()->requires_grad = v.impl_ptr()->grad_fn != nullptr;
+        return v;
+    }
+
+private:
+    Saved<T> value_;
+    std::shared_ptr<std::weak_ptr<Node<T>>> node_;
+};
+
+using IndexList = std::shared_ptr<const std::vector<int64_t>>;
+// out.flat[i] = a.flat[idx[i]], or 0 where idx[i] < 0; `a` is read in row-major order.
+template <class T>
+TensorT<T> take(const TensorT<T>& a, const IndexList& idx, const Shape& out_shape);
+// Adjoint of take: zeros(shape), then out.flat[idx[i]] += g.flat[i].
+template <class T>
+TensorT<T> put_add(const TensorT<T>& g, const IndexList& idx, const Shape& shape);
+
 // out = f(a) for a tensor of any layout; out is contiguous.
 template <class T, class F>
 TensorT<T> unary_map(const TensorT<T>& a, F f) {

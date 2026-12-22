@@ -74,10 +74,15 @@ TensorT<T> matmul(const TensorT<T>& a, const TensorT<T>& b) {
         Shape sha = a.shape(), shb = b.shape();
         set_history<T>(out, "MatmulBackward", {&a, &b}, [=](const TensorT<T>& g) -> Grads<T> {
             TensorT<T> ga, gb;
+            if (GradMode::enabled()) {
+                if (ra) ga = sum_to(matmul(g, sb.get().mT()), sha);
+                if (rb) gb = sum_to(matmul(sa.get().mT(), g), shb);
+                return {ga, gb};
+            }
             if (ra) ga = sum_to(matmul_forward(g, sb.get().mT()), sha);
             if (rb) gb = sum_to(matmul_forward(sa.get().mT(), g), shb);
             return {ga, gb};
-        });
+        }, true);
     }
     return out;
 }
@@ -110,11 +115,17 @@ TensorT<T> linear(const TensorT<T>& x, const TensorT<T>& w, const TensorT<T>& bi
         Saved<T> sx(rw ? x : TensorT<T>()), sw(rx ? w : TensorT<T>());
         set_history<T>(out, "LinearBackward", {&x, &w, &bias}, [=](const TensorT<T>& g) -> Grads<T> {
             TensorT<T> gx, gw, gb;
+            if (GradMode::enabled()) {
+                if (rx) gx = matmul(g, sw.get());
+                if (rw) gw = matmul(g.mT(), sx.get());
+                if (rb) gb = sum(g, {0});
+                return {gx, gw, gb};
+            }
             if (rx) gx = matmul_forward(g, sw.get());      // [n, out] @ [out, in]
             if (rw) gw = matmul_forward(g.mT(), sx.get());  // [out, n] @ [n, in]
             if (rb) gb = sum(g, {0});
             return {gx, gw, gb};
-        });
+        }, true);
     }
     return out;
 }

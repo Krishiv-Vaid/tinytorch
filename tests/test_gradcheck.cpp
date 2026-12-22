@@ -35,6 +35,14 @@ void check(const char* name, const GradcheckFn& f, const In& in) {
     INFO(label);
     CHECK(r.ok);
     CHECK(r.checked > 0);
+    // The backward pass must itself be differentiable (create_graph), and right.
+    int64_t n = 0;
+    for (auto& t : in) n += t.numel();
+    if (n > 200) return;  // quadratic cost
+    const GradcheckResult r2 = gradgradcheck(f, in);
+    const std::string label2 = std::string(name) + " (second order): " + r2.message;
+    INFO(label2);
+    CHECK(r2.ok);
 }
 
 }  // namespace
@@ -168,6 +176,25 @@ TEST_CASE("gradcheck: a small network end to end") {
         auto pooled = avg_pool2d(h, 2).flatten(1);
         return cross_entropy(linear(pooled, x[2]), y);
     }, {rnd({4, 1, 4, 4}), rnd({2, 1, 3, 3}), rnd({3, 8})});
+}
+
+TEST_CASE("gradcheck: indexing, padding, ordering") {
+    manual_seed(108);
+    check("gather", [](const In& x) { return gather<double>(x[0], 1, {0, 2, 2, 1, 0, 0}, {2, 3}); }, {rnd({3, 4})});
+    check("scatter_add", [](const In& x) { return scatter_add<double>({3, 3}, 0, {0, 2, 2, 1, 0, 0}, x[0]); }, {rnd({2, 3})});
+    check("index_select", [](const In& x) { return index_select(x[0], 1, {3, 0, 3}); }, {rnd({2, 4, 2})});
+    check("masked_select", [](const In& x) { return masked_select(x[0], TensorD::from({1, 0, 1, 1, 0, 0}, {2, 3})); }, {rnd({2, 3})});
+    check("masked_fill", [](const In& x) { return masked_fill(x[0], TensorD::from({1, 0, 1}, {3}), -7.0); }, {rnd({2, 3})});
+    check("pad", [](const In& x) { return pad(x[0], {{1, 0}, {2, 1}}, 3.0); }, {rnd_t(2, 3)});
+    check("split", [](const In& x) { auto p = split(x[0], 2, 1); return p[0] * p[1]; }, {rnd({3, 4})});
+    check("repeat", [](const In& x) { return repeat(x[0], {2, 1, 3}); }, {rnd({2, 2})});
+    check("cumsum", [](const In& x) { return cumsum(x[0], 0); }, {rnd({4, 2})});
+    check("tril", [](const In& x) { return tril(x[0], -1); }, {rnd({3, 4})});
+    check("sort", [](const In& x) { return sort(x[0], 0, true).values; }, {rnd({5, 2})});
+    check("topk", [](const In& x) { return topk(x[0], 2).values; }, {rnd({3, 5})});
+    check("index_add_rows", [](const In& x) { return index_add_rows(x[0], {1, 1, 3}, 4); }, {rnd({3, 2})});
+    check("einsum batched", [](const In& x) { return einsum<double>("bij,bjk->ikb", {x[0], x[1]}); }, {rnd({2, 3, 2}), rnd({2, 2, 3})});
+    check("einsum three, trace", [](const In& x) { return einsum<double>("ii,ij,k->jk", {x[0], x[1], x[2]}); }, {rnd({3, 3}), rnd({3, 2}), rnd({2})});
 }
 
 TEST_CASE("gradcheck reports a wrong gradient") {

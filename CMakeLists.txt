@@ -20,11 +20,13 @@ set(TT_SANITIZE "" CACHE STRING "Sanitizers to enable, e.g. address,undefined")
 
 add_library(tinytorch
   src/allocator.cpp
+  src/autograd.cpp
   src/gemm.cpp
   src/gemm_x86.cpp
   src/gradcheck.cpp
   src/nn.cpp
   src/ops_elementwise.cpp
+  src/ops_index.cpp
   src/ops_linalg.cpp
   src/ops_nn.cpp
   src/ops_reduce.cpp

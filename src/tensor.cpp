@@ -7,6 +7,7 @@
 #include <ostream>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "instantiate.h"
 #include "strided.h"
@@ -70,19 +71,22 @@ static Edge<T> make_edge(const TensorT<T>& t) {
 
 template <class T>
 void set_history(TensorT<T>& out, const char* name, std::initializer_list<const TensorT<T>*> inputs,
-                 BackwardFn<T> fn) {
+                 BackwardFn<T> fn, bool twice) {
     auto node = std::make_shared<FunctionNode<T>>(name, std::move(fn));
     node->next.reserve(inputs.size());
     for (auto* t : inputs) node->next.push_back(make_edge(*t));
+    node->twice_differentiable = twice;
     out.impl_ptr()->grad_fn = std::move(node);
     out.impl_ptr()->requires_grad = true;
 }
 
 template <class T>
-void set_history(TensorT<T>& out, const char* name, const std::vector<TensorT<T>>& inputs, BackwardFn<T> fn) {
+void set_history(TensorT<T>& out, const char* name, const std::vector<TensorT<T>>& inputs, BackwardFn<T> fn,
+                 bool twice) {
     auto node = std::make_shared<FunctionNode<T>>(name, std::move(fn));
     node->next.reserve(inputs.size());
     for (auto& t : inputs) node->next.push_back(make_edge(t));
+    node->twice_differentiable = twice;
     out.impl_ptr()->grad_fn = std::move(node);
     out.impl_ptr()->requires_grad = true;
 }
@@ -105,14 +109,64 @@ void accumulate_leaf(TensorImpl<T>& leaf, const TensorT<T>& g) {
 
 }  // namespace
 
+namespace {
+
+thread_local bool t_anomaly = false;
+
 template <class T>
-void backward(const std::vector<TensorT<T>>& roots, const std::vector<TensorT<T>>& grads, bool retain_graph) {
+TensorT<T> run_hooks(const std::vector<GradHook<T>>& hooks, TensorT<T> g) {
+    for (auto& h : hooks) {
+        TensorT<T> r = h(g);
+        if (!r.defined()) continue;
+        TT_CHECK(r.shape() == g.shape(), "gradient hook changed the shape from ", to_string(g.shape()), " to ",
+                 to_string(r.shape()));
+        g = std::move(r);
+    }
+    return g;
+}
+
+template <class T>
+bool all_finite(const TensorT<T>& t) {
+    const TensorT<T> c = t.detach().contiguous();
+    for (int64_t i = 0; i < c.numel(); ++i)
+        if (!std::isfinite(c.data()[i])) return false;
+    return true;
+}
+
+// Runs the graph from `roots`. With `captures` == nullptr, gradients of leaves
+// accumulate into .grad. Otherwise only nodes that lead to a captured tensor
+// run, .grad is left alone and the captured gradients are returned.
+template <class T>
+std::vector<TensorT<T>> run_engine(const std::vector<TensorT<T>>& roots, const std::vector<TensorT<T>>& grads,
+                                   const std::vector<TensorT<T>>* captures, bool retain_graph, bool create_graph) {
     TT_CHECK(roots.size() == grads.size(), "backward: ", roots.size(), " roots but ", grads.size(), " gradients");
-    NoGradGuard no_grad;
+
+    struct GradModeRestore {
+        bool prev = GradMode::enabled();
+        ~GradModeRestore() { GradMode::set_enabled(prev); }
+    } restore;
+    GradMode::set_enabled(create_graph);
 
     std::unordered_map<Node<T>*, int> deps;
     std::unordered_map<Node<T>*, TensorT<T>> pending;
-    std::vector<Node<T>*> stack, ready;
+    std::unordered_map<TensorImpl<T>*, TensorT<T>> leaf_pending;  // captured or hooked leaves
+    std::vector<Node<T>*> stack, order;
+
+    std::unordered_set<Node<T>*> capture_nodes;
+    std::unordered_set<TensorImpl<T>*> capture_leaves;
+    if (captures)
+        for (auto& c : *captures) {
+            if (c.grad_fn()) capture_nodes.insert(c.grad_fn().get());
+            else capture_leaves.insert(c.impl_ptr().get());
+        }
+    auto to_leaf = [&](const std::shared_ptr<TensorImpl<T>>& leaf, const TensorT<T>& g) {
+        if (captures ? capture_leaves.count(leaf.get()) == 0 : leaf->hooks.empty()) {
+            if (!captures) accumulate_leaf(*leaf, g);
+            return;
+        }
+        auto [it, inserted] = leaf_pending.try_emplace(leaf.get(), g);
+        if (!inserted) it->second = add(it->second, g);
+    };
 
     // Count, for every node reachable from the roots, how many edges point at it.
     for (size_t r = 0; r < roots.size(); ++r) {
@@ -121,7 +175,7 @@ void backward(const std::vector<TensorT<T>>& roots, const std::vector<TensorT<T>
         TT_CHECK(grads[r].shape() == root.shape(), "backward: gradient shape ", to_string(grads[r].shape()),
                  " does not match tensor shape ", to_string(root.shape()));
         if (!root.grad_fn()) {
-            accumulate_leaf(*root.impl_ptr(), grads[r]);
+            to_leaf(root.impl_ptr(), grads[r]);
             continue;
         }
         Node<T>* n = root.grad_fn().get();
@@ -129,52 +183,119 @@ void backward(const std::vector<TensorT<T>>& roots, const std::vector<TensorT<T>
         if (!inserted) it->second = add(it->second, grads[r]);
         if (deps.try_emplace(n, 0).second) stack.push_back(n);
     }
+    std::unordered_map<TensorImpl<T>*, std::shared_ptr<TensorImpl<T>>> hooked_leaves;
     while (!stack.empty()) {
         Node<T>* n = stack.back();
         stack.pop_back();
         for (auto& e : n->next) {
+            if (e.leaf && !e.leaf->hooks.empty()) hooked_leaves[e.leaf.get()] = e.leaf;
             if (!e.fn) continue;
             auto [it, inserted] = deps.try_emplace(e.fn.get(), 0);
             ++it->second;
             if (inserted) stack.push_back(e.fn.get());
         }
     }
+    // Kahn's algorithm: every node comes after all of its consumers.
     for (auto& [n, d] : deps)
-        if (d == 0) ready.push_back(n);
+        if (d == 0) stack.push_back(n);
+    order.reserve(deps.size());
+    while (!stack.empty()) {
+        Node<T>* n = stack.back();
+        stack.pop_back();
+        order.push_back(n);
+        for (auto& e : n->next)
+            if (e.fn && --deps[e.fn.get()] == 0) stack.push_back(e.fn.get());
+    }
+    // needed[n]: applying n contributes to a captured tensor.
+    std::unordered_set<Node<T>*> needed;
+    if (captures)
+        for (size_t i = order.size(); i-- > 0;)
+            for (auto& e : order[i]->next)
+                if ((e.leaf && capture_leaves.count(e.leaf.get())) ||
+                    (e.fn && (capture_nodes.count(e.fn.get()) || needed.count(e.fn.get())))) {
+                    needed.insert(order[i]);
+                    break;
+                }
 
-    // Kahn's algorithm: a node runs once all of its consumers have run.
-    while (!ready.empty()) {
-        Node<T>* n = ready.back();
-        ready.pop_back();
-        auto it = pending.find(n);
+    std::unordered_map<Node<T>*, TensorT<T>> captured_nodes;
+    for (Node<T>* n : order) {
         TensorT<T> g;
-        if (it != pending.end()) {
+        if (auto it = pending.find(n); it != pending.end()) {
             g = std::move(it->second);
             pending.erase(it);
         }
-        std::vector<TensorT<T>> input_grads;
         if (g.defined()) {
-            input_grads = n->apply(g);
-            TT_CHECK(input_grads.size() == n->next.size(), n->name(), " returned ", input_grads.size(),
-                     " gradients for ", n->next.size(), " inputs");
-        }
-        for (size_t i = 0; i < n->next.size(); ++i) {
-            const Edge<T>& e = n->next[i];
-            const bool have = i < input_grads.size() && input_grads[i].defined();
-            if (have && e.active())
-                TT_CHECK(input_grads[i].shape() == e.shape, n->name(), " produced a gradient of shape ",
-                         to_string(input_grads[i].shape()), " for input ", i, " of shape ", to_string(e.shape));
-            if (e.leaf && have) accumulate_leaf(*e.leaf, input_grads[i]);
-            if (e.fn) {
-                if (have) {
-                    auto [pit, inserted] = pending.try_emplace(e.fn.get(), input_grads[i]);
-                    if (!inserted) pit->second = add(pit->second, input_grads[i]);
+            g = run_hooks(n->hooks, std::move(g));
+            if (captures && capture_nodes.count(n)) captured_nodes[n] = g;
+            if (!captures || needed.count(n)) {
+                TT_CHECK(!create_graph || n->twice_differentiable, n->name(),
+                         " does not support create_graph: its backward pass cannot be differentiated again");
+                const std::vector<TensorT<T>> input_grads = n->apply(g);
+                TT_CHECK(input_grads.size() == n->next.size(), n->name(), " returned ", input_grads.size(),
+                         " gradients for ", n->next.size(), " inputs");
+                for (size_t i = 0; i < n->next.size(); ++i) {
+                    const Edge<T>& e = n->next[i];
+                    const TensorT<T>& gi = input_grads[i];
+                    if (!gi.defined() || !e.active()) continue;
+                    TT_CHECK(gi.shape() == e.shape, n->name(), " produced a gradient of shape ", to_string(gi.shape()),
+                             " for input ", i, " of shape ", to_string(e.shape));
+                    if (t_anomaly)
+                        TT_CHECK(all_finite(gi), "anomaly: ", n->name(), " produced a NaN or Inf gradient for input ", i,
+                                 " of shape ", to_string(e.shape), all_finite(g) ? "" : " (its incoming gradient was already not finite)");
+                    if (e.leaf) {
+                        to_leaf(e.leaf, gi);
+                    } else {
+                        auto [pit, inserted] = pending.try_emplace(e.fn.get(), gi);
+                        if (!inserted) pit->second = add(pit->second, gi);
+                    }
                 }
-                if (--deps[e.fn.get()] == 0) ready.push_back(e.fn.get());
             }
         }
         if (!retain_graph) n->release();
     }
+
+    std::vector<TensorT<T>> out;
+    if (!captures) {
+        for (auto& [leaf, g] : leaf_pending) accumulate_leaf(*leaf, run_hooks(leaf->hooks, g));
+        return out;
+    }
+    for (auto& c : *captures) {
+        if (c.grad_fn()) {
+            auto it = captured_nodes.find(c.grad_fn().get());
+            out.push_back(it == captured_nodes.end() ? TensorT<T>() : it->second);
+        } else {
+            auto it = leaf_pending.find(c.impl_ptr().get());
+            out.push_back(it == leaf_pending.end() ? TensorT<T>() : run_hooks(c.impl_ptr()->hooks, it->second));
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+AnomalyGuard::AnomalyGuard() : prev_(t_anomaly) { t_anomaly = true; }
+AnomalyGuard::~AnomalyGuard() { t_anomaly = prev_; }
+
+template <class T>
+void backward(const std::vector<TensorT<T>>& roots, const std::vector<TensorT<T>>& grads, bool retain_graph) {
+    run_engine<T>(roots, grads, nullptr, retain_graph, false);
+}
+
+template <class T>
+std::vector<TensorT<T>> grad(const std::vector<TensorT<T>>& outputs, const std::vector<TensorT<T>>& inputs,
+                             const std::vector<TensorT<T>>& grad_outputs, GradOptions opt) {
+    std::vector<TensorT<T>> gs = grad_outputs;
+    if (gs.empty())
+        for (auto& o : outputs) {
+            TT_CHECK(o.numel() == 1, "grad: grad_outputs is required for an output of shape ", to_string(o.shape()));
+            gs.push_back(TensorT<T>::ones(o.shape()));
+        }
+    for (auto& i : inputs) TT_CHECK(i.defined() && i.requires_grad(), "grad: every input must require grad");
+    auto r = run_engine<T>(outputs, gs, &inputs, opt.retain_graph || opt.create_graph, opt.create_graph);
+    for (size_t i = 0; i < r.size(); ++i)
+        TT_CHECK(r[i].defined() || opt.allow_unused, "grad: input ", i,
+                 " is not part of the graph of the outputs (set allow_unused to get an undefined gradient)");
+    return r;
 }
 
 // ---------------------------------------------------------------- factories
@@ -356,6 +477,13 @@ TensorT<T> TensorT<T>::detach() const {
     return make_view(shape(), strides(), offset());
 }
 
+template <class T>
+void TensorT<T>::register_hook(GradHook<T> hook) const {
+    TT_CHECK(requires_grad(), "register_hook on a tensor that does not require grad");
+    if (impl().grad_fn) impl().grad_fn->hooks.push_back(std::move(hook));
+    else impl().hooks.push_back(std::move(hook));
+}
+
 // ---------------------------------------------------------------- views
 
 template <class T>
@@ -379,7 +507,7 @@ TensorT<T> TensorT<T>::view(const Shape& new_shape) const {
         Shape in_shape = shape();
         set_history<T>(out, "ViewBackward", {this}, [in_shape](const TensorT& g) -> std::vector<TensorT> {
             return {g.reshape(in_shape)};
-        });
+        }, true);
     }
     return out;
 }
@@ -421,7 +549,7 @@ TensorT<T> TensorT<T>::transpose(int64_t d0, int64_t d1) const {
     if (any_requires_grad<T>({this}))
         set_history<T>(out, "TransposeBackward", {this}, [d0, d1](const TensorT& g) -> std::vector<TensorT> {
             return {g.transpose(d0, d1)};
-        });
+        }, true);
     return out;
 }
 
@@ -442,7 +570,7 @@ TensorT<T> TensorT<T>::permute(const std::vector<int64_t>& dims) const {
     if (any_requires_grad<T>({this}))
         set_history<T>(out, "PermuteBackward", {this}, [inv](const TensorT& g) -> std::vector<TensorT> {
             return {g.permute(inv)};
-        });
+        }, true);
     return out;
 }
 
@@ -463,7 +591,7 @@ TensorT<T> TensorT<T>::expand(const Shape& target_in) const {
         Shape in_shape = shape();
         set_history<T>(out, "ExpandBackward", {this}, [in_shape](const TensorT& g) -> std::vector<TensorT> {
             return {sum_to(g, in_shape)};
-        });
+        }, true);
     }
     return out;
 }
@@ -480,7 +608,7 @@ TensorT<T> TensorT<T>::squeeze(int64_t d) const {
     if (any_requires_grad<T>({this}))
         set_history<T>(out, "SqueezeBackward", {this}, [d](const TensorT& g) -> std::vector<TensorT> {
             return {g.unsqueeze(d)};
-        });
+        }, true);
     return out;
 }
 
@@ -504,7 +632,20 @@ TensorT<T> TensorT<T>::unsqueeze(int64_t d) const {
     if (any_requires_grad<T>({this}))
         set_history<T>(out, "UnsqueezeBackward", {this}, [d](const TensorT& g) -> std::vector<TensorT> {
             return {g.squeeze(d)};
-        });
+        }, true);
+    return out;
+}
+
+// Zeros of `shape` with g written into slice(d, start, end, step).
+template <class T>
+static TensorT<T> slice_adjoint(const TensorT<T>& g, const Shape& shape, int64_t d, int64_t start, int64_t end,
+                                int64_t step) {
+    TensorT<T> out = TensorT<T>::zeros(shape);
+    out.slice(d, start, end, step).copy_(g.detach());
+    if (any_requires_grad<T>({&g}))
+        set_history<T>(out, "SliceAdjointBackward", {&g}, [=](const TensorT<T>& gg) -> std::vector<TensorT<T>> {
+            return {gg.slice(d, start, end, step)};
+        }, true);
     return out;
 }
 
@@ -525,10 +666,8 @@ TensorT<T> TensorT<T>::slice(int64_t d, int64_t start, int64_t end, int64_t step
     if (any_requires_grad<T>({this})) {
         Shape in_shape = shape();
         set_history<T>(out, "SliceBackward", {this}, [=](const TensorT& g) -> std::vector<TensorT> {
-            TensorT gi = TensorT::zeros(in_shape);
-            gi.slice(d, start, end, step).copy_(g);
-            return {gi};
-        });
+            return {slice_adjoint(g, in_shape, d, start, end, step)};
+        }, true);
     }
     return out;
 }
@@ -557,10 +696,8 @@ TensorT<T> TensorT<T>::select(int64_t d, int64_t index) const {
     if (any_requires_grad<T>({this})) {
         Shape in_shape = shape();
         set_history<T>(out, "SelectBackward", {this}, [=](const TensorT& g) -> std::vector<TensorT> {
-            TensorT gi = TensorT::zeros(in_shape);
-            gi.select(d, index).copy_(g);
-            return {gi};
-        });
+            return {slice_adjoint(g.unsqueeze(d), in_shape, d, index, index + 1, int64_t(1))};
+        }, true);
     }
     return out;
 }
@@ -575,7 +712,7 @@ TensorT<T> TensorT<T>::clone() const {
     TensorT out = empty(shape());
     detail::map1<T>(shape(), out.data(), out.strides().data(), data(), strides().data(), [](T x) { return x; });
     if (any_requires_grad<T>({this}))
-        set_history<T>(out, "CloneBackward", {this}, [](const TensorT& g) -> std::vector<TensorT> { return {g}; });
+        set_history<T>(out, "CloneBackward", {this}, [](const TensorT& g) -> std::vector<TensorT> { return {g}; }, true);
     return out;
 }
 
@@ -750,9 +887,11 @@ std::ostream& operator<<(std::ostream& os, const TensorT<T>& t) {
     template class TensorT<T>;                                                                         \
     template std::ostream& operator<<(std::ostream&, const TensorT<T>&);                               \
     template void set_history<T>(TensorT<T>&, const char*, std::initializer_list<const TensorT<T>*>,   \
-                                 BackwardFn<T>);                                                       \
-    template void set_history<T>(TensorT<T>&, const char*, const std::vector<TensorT<T>>&, BackwardFn<T>); \
-    template void backward<T>(const std::vector<TensorT<T>>&, const std::vector<TensorT<T>>&, bool);
+                                 BackwardFn<T>, bool);                                                 \
+    template void set_history<T>(TensorT<T>&, const char*, const std::vector<TensorT<T>>&, BackwardFn<T>, bool); \
+    template void backward<T>(const std::vector<TensorT<T>>&, const std::vector<TensorT<T>>&, bool);   \
+    template std::vector<TensorT<T>> grad<T>(const std::vector<TensorT<T>>&, const std::vector<TensorT<T>>&, \
+                                             const std::vector<TensorT<T>>&, GradOptions);
 TT_INSTANTIATE(TT_INST)
 #undef TT_INST
 

@@ -219,7 +219,7 @@ TensorT<T> sum(const TensorT<T>& a, const std::vector<int64_t>& dims, bool keepd
         Shape in_shape = a.shape(), kd = keepdim_shape(a.shape(), mask);
         set_history<T>(out, "SumBackward", {&a}, [in_shape, kd](const TensorT<T>& g) -> Grads<T> {
             return {g.reshape(kd).expand(in_shape)};  // stride-0 view: no copy
-        });
+        }, true);
     }
     return out;
 }
@@ -271,12 +271,9 @@ static TensorT<T> extreme_dim(const TensorT<T>& a, int64_t dim, bool keepdim, bo
     if (any_requires_grad<T>({&a})) {
         Shape in_shape = a.shape();
         set_history<T>(out, is_max ? "MaxBackward" : "MinBackward", {&a},
-                       [in_shape, w = std::move(winners)](const TensorT<T>& g) -> Grads<T> {
-                           TensorT<T> gi = TensorT<T>::zeros(in_shape);
-                           const TensorT<T> gc = g.contiguous();
-                           for (size_t i = 0; i < w.size(); ++i) gi.data()[w[i]] += gc.data()[i];
-                           return {gi};
-                       });
+                       [in_shape, w = std::make_shared<const std::vector<int64_t>>(std::move(winners))](
+                           const TensorT<T>& g) -> Grads<T> { return {detail::put_add(g, w, in_shape)}; },
+                       true);
     }
     return out;
 }
@@ -385,7 +382,7 @@ TensorT<T> cat(const std::vector<TensorT<T>>& ts, int64_t dim) {
                 off += len;
             }
             return r;
-        });
+        }, true);
     }
     return out;
 }

@@ -6,6 +6,8 @@
 
 #include <cstdint>
 #include <type_traits>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "tinytorch/tensor.h"
@@ -92,6 +94,33 @@ template <class T> TensorT<T> max_pool2d(const TensorT<T>& x, int64_t kernel, in
 template <class T> TensorT<T> avg_pool2d(const TensorT<T>& x, int64_t kernel, int64_t stride = 0);
 // Rows of weight [V, D] for each index; result is [indices.size(), D].
 template <class T> TensorT<T> embedding(const TensorT<T>& weight, const std::vector<int64_t>& indices);
+// zeros([rows, D]) with out[indices[i]] += src[i]: the adjoint of embedding.
+template <class T> TensorT<T> index_add_rows(const TensorT<T>& src, const std::vector<int64_t>& indices, int64_t rows);
+
+// ---- indexing, layout and ordering (ops_index.cpp). Index lists are row-major int64.
+// out[i][j][k] = a[index[i][j][k]][j][k] for dim 0, etc. (torch.gather).
+template <class T> TensorT<T> gather(const TensorT<T>& a, int64_t dim, const std::vector<int64_t>& index, const Shape& index_shape);
+// zeros(shape) with src added at the positions gather would read.
+template <class T> TensorT<T> scatter_add(const Shape& shape, int64_t dim, const std::vector<int64_t>& index, const TensorT<T>& src);
+template <class T> TensorT<T> index_select(const TensorT<T>& a, int64_t dim, const std::vector<int64_t>& index);
+// 1-d tensor of the elements where mask (same shape) is nonzero, in row-major order.
+template <class T> TensorT<T> masked_select(const TensorT<T>& a, const TensorT<T>& mask);
+template <class T> TensorT<T> masked_fill(const TensorT<T>& a, const TensorT<T>& mask, T value);
+// Constant padding; {before, after} pairs for each dim, first dim first.
+template <class T> TensorT<T> pad(const TensorT<T>& a, const std::vector<std::pair<int64_t, int64_t>>& padding, T value = T(0));
+template <class T> std::vector<TensorT<T>> split(const TensorT<T>& a, int64_t size, int64_t dim = 0);
+template <class T> std::vector<TensorT<T>> chunk(const TensorT<T>& a, int64_t chunks, int64_t dim = 0);
+template <class T> TensorT<T> repeat(const TensorT<T>& a, const std::vector<int64_t>& repeats);
+template <class T> TensorT<T> cumsum(const TensorT<T>& a, int64_t dim);
+template <class T> TensorT<T> tril(const TensorT<T>& a, int64_t diagonal = 0);
+template <class T> TensorT<T> triu(const TensorT<T>& a, int64_t diagonal = 0);
+template <class T> struct SortResult { TensorT<T> values; std::vector<int64_t> indices; };
+// Stable sort along dim; NaNs last in ascending order. Values are differentiable.
+template <class T> SortResult<T> sort(const TensorT<T>& a, int64_t dim = -1, bool descending = false);
+template <class T> SortResult<T> topk(const TensorT<T>& a, int64_t k, int64_t dim = -1);
+// Einstein summation over any number of operands: "bij,bjk->bik", "ii->i", "ij->".
+// Pairs are contracted left to right with matmul. No ellipsis.
+template <class T> TensorT<T> einsum(const std::string& equation, const std::vector<TensorT<T>>& operands);
 
 // ---- comparison helpers (not differentiable)
 template <class T> bool allclose(const TensorT<T>& a, const TensorT<T>& b, double rtol = 1e-5, double atol = 1e-8);

@@ -82,4 +82,27 @@ GradcheckResult gradcheck(const GradcheckFn& f, const std::vector<TensorD>& inpu
     return res;
 }
 
+GradcheckResult gradgradcheck(const GradcheckFn& f, const std::vector<TensorD>& inputs, GradcheckOptions opt) {
+    std::vector<TensorD> all = inputs;
+    std::mt19937_64 gen(opt.seed + 1);
+    std::normal_distribution<double> nd;
+    TensorD u = TensorD::empty(f(inputs).shape());
+    for (int64_t i = 0; i < u.numel(); ++i) u.data()[i] = nd(gen);
+    all.push_back(u.requires_grad_());
+    const size_t n = inputs.size();
+    return gradcheck([&f, n](const std::vector<TensorD>& in) {
+        struct EnableGrad {  // gradcheck probes with grad mode off; this function needs it
+            bool prev = GradMode::enabled();
+            EnableGrad() { GradMode::set_enabled(true); }
+            ~EnableGrad() { GradMode::set_enabled(prev); }
+        } on;
+        const std::vector<TensorD> x(in.begin(), in.begin() + std::ptrdiff_t(n));
+        std::vector<TensorD> wrt, flat;
+        for (auto& t : x)
+            if (t.requires_grad()) wrt.push_back(t);
+        for (auto& g : grad<double>({f(x)}, wrt, {in[n]}, {.create_graph = true})) flat.push_back(g.reshape({-1}));
+        return cat(flat, 0);
+    }, all, opt);
+}
+
 }  // namespace tt
