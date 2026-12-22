@@ -69,3 +69,4 @@ Testing/
 
 # Build trees
 build*/
+build*.err
