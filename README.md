@@ -1,56 +1,62 @@
 # TinyTorch
 
-A deep learning framework built from scratch in C++20: strided tensors with
-broadcasting and zero-copy views, reverse-mode autodiff, neural-network layers
-and optimizers, a cache-blocked GEMM with hand-written AVX2/FMA and AVX-512
-micro-kernels that keeps pace with OpenBLAS, and an arena allocator. The only
-dependency is the C++ standard library (plus OpenMP for threads, if available).
+A deep learning framework written from scratch in C++20, with no dependencies
+beyond the standard library (OpenMP is used for threads if available). It has
+strided tensors with broadcasting and zero-copy views; reverse-mode autograd with
+higher-order derivatives; hand-written AVX2/AVX-512 GEMM and vectorised math
+kernels; exact tiled attention; and GPT-2 / Llama-style transformers that load
+Hugging Face checkpoints and reproduce PyTorch's outputs.
 
 ```cpp
 #include "tinytorch/tinytorch.h"
 using namespace tt;
 
-auto model = std::make_shared<nn::Sequential>(
-    std::make_shared<nn::Conv2d>(1, 16, 5, 1, 2), std::make_shared<nn::ReLU>(), std::make_shared<nn::MaxPool2d>(2),
-    std::make_shared<nn::Flatten>(), std::make_shared<nn::Linear>(16 * 14 * 14, 10));
-optim::AdamW opt(model->parameters(), {.lr = 2e-3});
-
-for (auto& [x, y] : batches) {
-    ArenaScope step;  // every intermediate of this step comes from one recycled arena
-    opt.zero_grad();
-    Tensor loss = cross_entropy((*model)(x), y);
-    loss.backward();
-    opt.step();
-}
+auto model = nn::load_pretrained("gpt2");             // config.json + model.safetensors
+Tokenizer tok = Tokenizer::load("gpt2");               // vocab.json + merges.txt
+model->quantize_int8();                                // optional: int8 weights for decoding
+auto out = nn::generate(*model, {tok.encode("The meaning of life is")},
+                        {.max_new_tokens = 40, .temperature = 0.8, .top_p = 0.95});
+std::cout << tok.decode(out[0]);
 ```
 
-## Highlights
+## What is verified
 
-- **GEMM on par with OpenBLAS.** A BLIS-style GEMM with packing, cache blocking
-  and a 2-D thread partition. Against OpenBLAS on shapes from 128 to 2048:
-  **0.96–1.05×** single-threaded (0.81× at 2048³) and **0.89–1.36×** on 4
-  threads. The AVX2/FMA kernel runs at **0.85–1.03× of OpenBLAS's own AVX2
-  kernels** on every shape but one. Numbers and method are
-  [below](#performance).
-- **Every gradient checked against finite differences.** More than 80 `gradcheck`s
-  in double precision cover every differentiable op, broadcast and transposed
-  (non-contiguous) inputs, and an MLP and a CNN end to end.
-- **It trains real models.** The MNIST CNN reaches **99.31 % test accuracy in 3
-  epochs** (about 10 s per epoch on 4 cores). The MLP reaches 98.44 % in 4 seconds.
-- **Zero-copy views.** `transpose`, `permute`, `expand`, `slice` with steps,
-  `select`, `unsqueeze` and most `reshape`s only change strides, and `matmul`
-  reads transposed operands in place.
-- **Memory.** The caching allocator (the default) and a per-step `ArenaScope`
-  each remove all 105 system allocations a training step would otherwise make.
-  Tensors that outlive their arena scope stay valid.
-- **Tested hard.** 68 test cases with 10 300 assertions. Clean under AddressSanitizer,
-  UndefinedBehaviorSanitizer and LeakSanitizer, and with GCC and Clang at `-Werror`.
-  Tested with and without OpenMP, with the portable kernel alone, and on arm64 Linux in CI.
+- **Matches PyTorch on real checkpoints.** For GPT-2 (124M), SmolLM2-135M (Llama
+  architecture, grouped-query attention) and stories15M, TinyTorch reproduces
+  PyTorch's tokenisation (205/205 test strings), logits (max abs error 3.5e-4),
+  loss, parameter gradients (relative error at most 2.2e-4) and 32-token greedy
+  continuations exactly. See `tools/make_reference.py` and `tests/reference_check.cpp`.
+- **Every gradient checked, twice.** Each differentiable op passes `gradcheck`
+  (central finite differences in double precision) and `gradgradcheck` (the same
+  check applied to its backward pass), including broadcast and strided inputs.
+- **115 test cases, 22,000 assertions**, clean under ASan + UBSan, with GCC and
+  Clang at `-Werror`, with and without OpenMP, and on arm64 in CI.
+- **It trains.** MNIST CNN: 99.31% test accuracy in 3 epochs. Character-level
+  GPT (1.8M parameters) on Tiny Shakespeare: validation loss 1.55 nats/character
+  after 1,500 steps (7.5 minutes on 4 vCPUs; `bench/results/char_lm_shakespeare.txt`).
+
+## Feature overview
+
+| area | what is there |
+|---|---|
+| Tensors | float/double `TensorT<T>`, NumPy broadcasting, zero-copy views, overflow-checked shapes, gather/scatter/index_select/masks/pad/split/repeat/cumsum/sort/topk/einsum |
+| Autograd | dynamic graph, `tt::grad` with `create_graph`, any-order derivatives, `vjp`/`jvp`/`hvp`/`jacobian`/`hessian`, checkpointing, hooks, anomaly mode, Graphviz export |
+| Kernels | BLIS-style GEMM (AVX-512 14x32, AVX2 6x16, portable), vectorised exp/tanh/sigmoid/GELU/SiLU/softmax/norms, run-time CPU dispatch |
+| Attention | exact, tiled online-softmax attention (causal, key masks, grouped-query, KV cache); O(T) memory, forward and backward ([docs/attention.md](docs/attention.md)) |
+| nn | Linear, Conv2d, pooling, LayerNorm, RMSNorm, Embedding, Dropout, RoPE, SwiGLU, transformer blocks, Sequential, state dicts |
+| Optimisation | SGD (momentum, Nesterov), Adam, AdamW, gradient clipping, step and warmup-cosine schedules |
+| Inference | KV cache, greedy/temperature/top-k/top-p/repetition penalty, batched prompts of different lengths, streaming, int8 weight-only quantisation |
+| I/O | safetensors (memory-mapped, validated, atomic writes), byte-level BPE tokenizer (train/load/save), half/bfloat16 conversion |
+| Memory | caching allocator (default), arenas with safe escape, allocation statistics |
+
+What is *not* there yet (GPU backends, a graph compiler, distributed training,
+Python bindings, half-precision tensors and others) is listed in
+[ROADMAP.md](ROADMAP.md) together with the reasons.
 
 ## Build
 
-Requirements: CMake 3.20+ and a C++20 compiler (GCC 11+, Clang 14+). OpenMP is
-used if found. OpenBLAS is needed only for the comparison benchmark.
+Requirements: CMake 3.20+, a C++20 compiler (GCC 11+, Clang 14+). OpenMP is
+used if found; OpenBLAS only for the GEMM comparison benchmark.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -58,29 +64,90 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-```bash
-./build/examples/quickstart                      # tour of the API
-./build/examples/spiral                          # 3-class spiral, ~1 s
-python3 tools/download_mnist.py data/mnist        # 11 MB, checksummed
-./build/examples/mnist --data data/mnist --model cnn --epochs 3
-```
-
-| CMake option | Default | Effect |
+| CMake option | default | effect |
 |---|---|---|
-| `TT_OPENMP` | `ON` | Multithread kernels with OpenMP |
-| `TT_NATIVE` | `OFF` | Build everything with `-march=native` (GEMM kernels are chosen at run time either way) |
-| `TT_SANITIZE` | empty | Sanitizers, e.g. `address,undefined` |
-| `TT_WERROR` | `OFF` | Treat warnings as errors |
+| `TT_OPENMP` | `ON` | multithread kernels with OpenMP |
+| `TT_NATIVE` | `OFF` | `-march=native` for everything (kernels are chosen at run time either way) |
+| `TT_SANITIZE` | empty | e.g. `address,undefined` |
+| `TT_WERROR` | `OFF` | warnings are errors |
 | `TT_BUILD_TESTS`, `TT_BUILD_BENCHMARKS`, `TT_BUILD_EXAMPLES` | `ON` | |
 
-Environment: `TT_GEMM_KERNEL=generic|avx2|avx512` forces a micro-kernel,
-`TT_GEMM_BLOCKING=mc,kc,nc` overrides the cache blocking, and `OMP_NUM_THREADS`
-(or `tt::set_num_threads`) sets the thread count.
+Installed with `cmake --install`, it is found by `find_package(TinyTorch)` and
+linked as `TinyTorch::tinytorch`.
 
-To use TinyTorch from another CMake project, call `add_subdirectory(tinytorch)`
-and `target_link_libraries(app PRIVATE TinyTorch::tinytorch)`, or `cmake --install` it.
+## Examples
 
-## Features
+```bash
+./build/examples/quickstart                                   # tour of the API
+./build/examples/spiral                                       # 3-class spiral, ~1 s
+python3 tools/download_mnist.py data/mnist && ./build/examples/mnist --data data/mnist --model cnn --epochs 3
+./build/examples/char_lm --data input.txt --steps 1500        # character-level GPT
+./build/examples/generate path/to/gpt2 --prompt "Hello" --tokens 64 --temperature 0.8 --int8
+```
+
+`generate` needs a Hugging Face model directory (`config.json`,
+`model.safetensors`, `vocab.json`, `merges.txt`), for example GPT-2 or SmolLM2.
+Sharded checkpoints and SentencePiece tokenizers are not supported.
+
+## Performance
+
+All numbers are from one 4-vCPU cloud VM (Intel Xeon, Sapphire Rapids class,
+AVX-512) and are in `bench/results/` with the full environment block. Shared
+VMs are noisy: repeated runs of the same binary differed by up to 30% in some
+periods, so compare numbers within one table rather than across tables.
+
+**Vectorised kernels** (one thread, 2^20 floats, median, vs one libm call per element):
+exp 11x, tanh 22x, GELU 32x, GELU backward 23x, SiLU 7x, softmax row 3x faster
+(`bench/results/ops.md`). Accuracy is tested in ulp on every ISA.
+
+**Attention** (4 threads, d = 64, forward + backward, `bench/results/attention_4t.md`):
+
+| B x H x T | causal | tiled ms | textbook ms | tiled peak MiB | textbook peak MiB |
+|---|---|---:|---:|---:|---:|
+| 1 x 8 x 2048 | yes | 75.6 | 246.1 | 16 | 408 |
+| 1 x 8 x 2048 | no | 150.9 | 245.2 | 16 | 408 |
+| 1 x 4 x 4096 | yes | 166.4 | 537.5 | 16 | 840 |
+
+The tiled version is slower in one measured case: d = 128, non-causal, forward
+only (23.8 ms against 18.0 ms).
+
+**Decoding** (median tokens/s, prompt 128, 64 new tokens, `bench/results/inference_*.md`):
+
+| model | threads | float32 | int8 weights |
+|---|---:|---:|---:|
+| GPT-2 124M | 1 | 17.9 | 31.2 |
+| GPT-2 124M | 4 | 56.6 | 87.9 |
+| SmolLM2-135M | 1 | 15.0 | 24.2 |
+| SmolLM2-135M | 4 | 36.5 | 65.5 |
+
+Int8 speeds up decoding, which is memory-bound, but slows prefill on SmolLM2 by
+up to 27% (dequantisation cost), and with batch 8 it gains only 12%.
+
+**GEMM against OpenBLAS 0.3.26** (`bench/results/gemm_*.md`): 0.88x to 1.26x on 4
+threads for shapes from 128 to 2048; on one thread 0.77x to 1.05x in the audit
+run (`docs/audit.md`). TinyTorch is clearly slower on small products (0.6x at 64³).
+
+## Research
+
+[research/kernel_autotuning](research/kernel_autotuning/README.md) generates 300
+AVX2/AVX-512 micro-kernels (register tiles, unrolling, prefetch), prunes them with
+an analytical model, verifies and times them, and runs the best inside the GEMM
+driver. The result is negative but informative: the hand-written kernels were
+within the noise of the best generated ones, micro-kernel speed predicted
+whole-GEMM speed poorly, and the continuous part of the cost model added little
+beyond the register and latency constraints.
+
+## Documentation
+
+- [docs/audit.md](docs/audit.md): audit of the baseline, with the defects fixed
+- [docs/autograd.md](docs/autograd.md): engine, higher-order derivatives, functional API, checkpointing
+- [docs/attention.md](docs/attention.md): online softmax and memory-efficient backward, derivations
+- [docs/design.md](docs/design.md): tensors, GEMM blocking, allocators
+- [docs/benchmarks.md](docs/benchmarks.md): GEMM benchmark method
+- [ROADMAP.md](ROADMAP.md): status of every area, decisions, next steps
+- [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md)
+
+## API reference (core)
 
 **Tensors** (`tensor.h`, `shape.h`)
 - `TensorT<float>` (`Tensor`) and `TensorT<double>` (`TensorD`): a handle to
@@ -134,116 +201,17 @@ and `target_link_libraries(app PRIVATE TinyTorch::tinytorch)`, or `cmake --insta
 - `Arena`, `ArenaScope`, the caching allocator, and per-thread scratch arenas
   for kernel workspaces
 
-## Performance
-
-Measured on a cloud VM: Intel Xeon @ 2.30 GHz (AVX-512), 4 vCPUs, GCC 13.3,
-OpenBLAS 0.3.26. Single precision, GFLOP/s (higher is better), best of repeated
-runs. The full tables, double precision, and the commands to reproduce them are
-in [docs/benchmarks.md](docs/benchmarks.md).
-
-**TinyTorch (AVX-512 kernel) vs OpenBLAS**
-
-| shape | M × N × K | 1 thread | OpenBLAS | ratio | 4 threads | OpenBLAS | ratio |
-|---|---|---:|---:|---:|---:|---:|---:|
-| square | 128³ | 137 | 143 | 0.96× | 142 | 159 | 0.90× |
-| square | 256³ | 171 | 167 | 1.02× | 382 | 351 | 1.09× |
-| square | 512³ | 157 | 152 | 1.03× | 522 | 479 | 1.09× |
-| square | 1024³ | 148 | 154 | 0.96× | 555 | 592 | 0.94× |
-| square | 2048³ | 131 | 161 | 0.81× | 574 | 644 | 0.89× |
-| MLP forward | 256 × 1024 × 784 | 137 | 143 | 0.96× | 499 | 537 | 0.93× |
-| MLP weight grad | 784 × 1024 × 256 | 163 | 158 | 1.03× | 602 | 544 | 1.11× |
-| conv (im2col) | 64 × 3136 × 288 | 100 | 101 | 0.99× | 420 | 452 | 0.93× |
-| tall-skinny | 4096 × 64 × 4096 | 105 | 100 | 1.05× | 418 | 307 | 1.36× |
-
-**AVX2/FMA kernel vs OpenBLAS's AVX2 (Haswell) kernels.** This is the
-like-for-like comparison for the 6×16 AVX2 kernel: with
-`OPENBLAS_CORETYPE=Haswell`, OpenBLAS can't use AVX-512 either.
-
-| shape | 1 thread | OpenBLAS | ratio | 4 threads | OpenBLAS | ratio |
-|---|---:|---:|---:|---:|---:|---:|
-| 256³ | 113 | 110 | 1.03× | 307 | 285 | 1.08× |
-| 1024³ | 110 | 113 | 0.98× | 386 | 411 | 0.94× |
-| MLP forward | 94 | 110 | 0.85× | 310 | 386 | 0.80× |
-| MLP weight grad | 111 | 109 | 1.02× | 393 | 375 | 1.05× |
-| conv (im2col) | 70 | 98 | 0.72× | 373 | 341 | 1.09× |
-
-Where TinyTorch is behind:
-- **Tiny matrices.** At 64³, TinyTorch reaches 0.53× of OpenBLAS's AVX-512 build,
-  which has dedicated small-matrix kernels that skip packing. TinyTorch skips
-  packing only for very small problems (N ≤ 64 and M·N·K ≤ 32³).
-- **The largest single-threaded case**, 2048³: 0.81×.
-
-The portable C++ kernel, used on non-x86 CPUs, reaches about 30 GFLOP/s on this machine.
-
-**Allocators** (6-layer MLP with GELU and LayerNorm, Adam, one training step)
-
-| batch × width | malloc | caching (default) | ArenaScope | system allocations per step |
-|---|---:|---:|---:|---|
-| 32 × 64 | 0.43 ms | 0.39 ms | 0.38 ms | 105 → 0 |
-| 64 × 256 | 3.59 ms | 3.23 ms | 3.21 ms | 105 → 0 |
-| 256 × 512 | 15.4 ms | 12.8 ms | 12.6 ms | 105 → 0 |
-
-glibc's malloc is already fast. The gain comes from never calling the system
-allocator, or touching fresh pages, after the first step.
-
-**MNIST** (`examples/mnist.cpp`, 4 threads, AdamW with a cosine schedule)
-
-| model | parameters | epochs | test accuracy | time per epoch |
-|---|---:|---:|---:|---:|
-| MLP 784-512-256-10 | 536 K | 3 | 98.44 % | 1.3 s |
-| CNN (2 conv + 2 linear) | 215 K | 3 | 99.31 % | ~10 s |
-
-## Correctness
-
-- **Gradients.** `tests/test_gradcheck.cpp` compares the analytic gradient of
-  every op with central finite differences (eps = 1e-6, in double), including
-  broadcast and transposed inputs and whole networks. One test feeds in a
-  deliberately wrong backward to confirm that the checker catches it.
-- **GEMM.** Every kernel (portable, AVX2, AVX-512) is checked against a
-  reference triple loop in float and double. The cases cover all four transpose
-  layouts, ragged edge sizes (1, 7, 13, 17, 33, 129, 257, ...), alpha/beta
-  combinations, strided output and multithreading. CTest also reruns the
-  GEMM-dependent tests with `TT_GEMM_KERNEL=generic`.
-- **Values.** Every op is tested against hand-computed results; the convolution
-  is checked against a direct seven-deep loop. Views are tested for storage
-  sharing, and optimizers against their update rules (SGD momentum step by
-  step, Adam's first step).
-
-## Design
-
-[docs/design.md](docs/design.md) explains the internals:
-- how strides make views free, and how strided loops are coalesced
-- the autograd engine
-- the GEMM loop nest, micro-kernels, packing and thread partitioning
-- the allocators
-
-In short, the GEMM computes `C += A·B` in five nested loops around a
-micro-kernel that keeps a 14×32 (AVX-512) or 6×16 (AVX2) tile of C in 28 or 12
-vector registers. Each `k` step loads two vectors of packed B, then for each
-row broadcasts one value of packed A and issues two FMAs. B is packed into
-L3-sized panels and A into L2-sized blocks. The kernel is chosen from CPUID at
-run time, so one binary runs on any x86-64 CPU.
-
-## Layout
-
-```
-include/tinytorch/   public headers (tinytorch.h includes everything)
-src/                 tensors and the autograd engine, ops, the GEMM driver and x86
-                     kernels, allocators, nn, optim, gradcheck
-tests/               doctest suite (68 test cases)
-bench/               bench_gemm (vs OpenBLAS), bench_alloc
-examples/            quickstart, spiral, mnist
-tools/               download_mnist.py
-docs/                design.md, benchmarks.md
-```
-
 ## Limitations
 
-- CPU only; float and double only
-- No gradients of gradients (`create_graph`)
-- SIMD kernels are x86 only; other CPUs use the portable kernel, about 5× slower
-- Convolution has no `groups` or `dilation`, and the `Conv2d` module takes square kernels only
+- CPU only; tensors are float or double.
+- Byte-level BPE only (no SentencePiece); single-file safetensors checkpoints only.
+- One development machine: performance elsewhere is unmeasured.
+- See [ROADMAP.md](ROADMAP.md) for everything not yet built.
+
+## Citation
+
+See [CITATION.cff](CITATION.cff).
 
 ## License
 
-MIT
+MIT. `tests/third_party/doctest.h` is doctest (MIT), by Viktor Kirilov.

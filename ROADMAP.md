@@ -28,7 +28,7 @@ gaps listed · **not started** · **blocked** = needs something this machine lac
 | GEMM | done (from baseline) | plus a path for products with 1 to 3 rows (decoding) |
 | Persistent thread pool, affinity, NUMA | not started | OpenMP as before |
 | ARM NEON / SVE kernels | not started | arm64 uses the portable kernel (CI builds and tests it) |
-| Kernel autotuning research (section 8) | not started | the main planned research direction; see below |
+| Kernel autotuning research (section 8) | done (first study) | 300 generated kernels; negative result: hand-written tiles within noise of the best; see research/kernel_autotuning |
 | Arena and caching allocators | done (from baseline) | statistics feed the attention memory test |
 | Exact tiled attention (online softmax) | done | causal, key masks, grouped-query, KV-cache offsets; O(T) extra memory |
 | RoPE, RMSNorm, SwiGLU | done | |
@@ -75,6 +75,19 @@ Comparison with PyTorch on real checkpoints (`tools/make_reference.py`, then
 | SmolLM2-135M (Llama, GQA 9/3, bf16 weights) | 205/205 | 3.5e-4 | 3.8e-6 | 2.4e-5 | identical |
 | stories15M (Llama) | n/a (SentencePiece vocabulary) | 3.5e-5 | 0 | 1.6e-5 | identical |
 
+## Measured results (bench/results, commit b784ef4 unless noted)
+
+| measurement | result |
+|---|---|
+| Vectorised kernels vs libm, 1 thread | exp 11x, tanh 22x, GELU 32x, GELU backward 23x, SiLU 7x, softmax 3x |
+| Attention, T = 2048, causal, fwd+bwd, 4 threads | 75.6 ms vs 246.1 ms (textbook); peak memory 16 vs 408 MiB |
+| Attention, d = 128, non-causal, forward | tiled slower: 23.8 vs 18.0 ms |
+| GPT-2 decode, 1 / 4 threads | 17.9 / 56.6 tokens/s (float32), 31.2 / 87.9 (int8) |
+| SmolLM2-135M decode, 1 / 4 threads | 15.0 / 36.5 (float32), 24.2 / 65.5 (int8) |
+| Int8 prefill, SmolLM2, 1 thread | slower: 210 vs 289 tokens/s |
+| Character LM, Tiny Shakespeare, 1.8M params, 1,500 steps | validation 1.547 nats/char, 0.29 s/step on 4 vCPUs |
+| GEMM vs OpenBLAS, 4 threads, 128 to 2048 | 0.88x to 1.26x; 0.62x at 64^3 |
+
 ## Architectural decisions
 
 - **Typed tensors stay; a runtime dtype exists only at the edges.** `TensorT<float>`
@@ -115,10 +128,8 @@ Comparison with PyTorch on real checkpoints (`tools/make_reference.py`, then
 
 ## Next steps, in order
 
-1. Kernel autotuning research project (`research/kernel_autotuning/`): generate
-   AVX-512/AVX2 micro-kernels for a grid of register tiles, prune by register
-   pressure, verify and time them, and compare against the hand-written kernels
-   and OpenBLAS. Includes the literature review the specification asks for.
+1. Extend the autotuning study where it could pay off: per-shape cache blocking
+   and edge-tile kernels, measured on a quieter (dedicated) machine.
 2. ThreadSanitizer CI job and a coverage report.
 3. Remaining nn layers (BatchNorm, GroupNorm, LSTM/GRU, Conv1d) and optimizers
    (Lion, RMSProp, Adagrad, parameter groups), with gradchecks.
