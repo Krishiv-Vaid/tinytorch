@@ -65,6 +65,18 @@ using ModulePtr = std::shared_ptr<Module>;
 // ---------------------------------------------------------------- initialisers
 
 namespace init {
+// While alive on this thread, random initialisation is skipped (parameters start
+// uninitialised). For constructing models whose weights are about to be loaded.
+class SkipInit {
+public:
+    SkipInit();
+    ~SkipInit();
+    SkipInit(const SkipInit&) = delete;
+    SkipInit& operator=(const SkipInit&) = delete;
+
+private:
+    bool prev_;
+};
 void uniform_(Tensor& t, float lo, float hi);
 void normal_(Tensor& t, float mean, float stddev);
 void zeros_(Tensor& t);

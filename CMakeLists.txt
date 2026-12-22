@@ -21,9 +21,11 @@ set(TT_SANITIZE "" CACHE STRING "Sanitizers to enable, e.g. address,undefined")
 add_library(tinytorch
   src/allocator.cpp
   src/autograd.cpp
+  src/dtype.cpp
   src/gemm.cpp
   src/gemm_x86.cpp
   src/gradcheck.cpp
+  src/json.cpp
   src/nn.cpp
   src/ops_attention.cpp
   src/ops_elementwise.cpp
@@ -34,8 +36,11 @@ add_library(tinytorch
   src/optim.cpp
   src/parallel.cpp
   src/random.cpp
+  src/safetensors.cpp
   src/shape.cpp
   src/tensor.cpp
+  src/tokenizer.cpp
+  src/transformer.cpp
   src/vecmath.cpp)
 add_library(TinyTorch::tinytorch ALIAS tinytorch)
 target_include_directories(tinytorch PUBLIC

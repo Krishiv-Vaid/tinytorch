@@ -4,6 +4,7 @@
 
 #include "tinytorch/allocator.h"
 #include "tinytorch/autograd.h"
+#include "tinytorch/dtype.h"
 #include "tinytorch/error.h"
 #include "tinytorch/gemm.h"
 #include "tinytorch/gradcheck.h"
@@ -12,8 +13,11 @@
 #include "tinytorch/optim.h"
 #include "tinytorch/parallel.h"
 #include "tinytorch/random.h"
+#include "tinytorch/safetensors.h"
 #include "tinytorch/shape.h"
 #include "tinytorch/storage.h"
 #include "tinytorch/tensor.h"
+#include "tinytorch/tokenizer.h"
+#include "tinytorch/transformer.h"
 
 #define TINYTORCH_VERSION "1.0.0"

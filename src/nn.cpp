@@ -157,11 +157,19 @@ std::pair<int64_t, int64_t> fans(const Tensor& t) {
 }
 }  // namespace
 
+namespace {
+thread_local bool t_skip = false;
+}
+SkipInit::SkipInit() : prev_(t_skip) { t_skip = true; }
+SkipInit::~SkipInit() { t_skip = prev_; }
+
 void uniform_(Tensor& t, float lo, float hi) {
+    if (t_skip) return;
     NoGradGuard ng;
     t.uniform_(lo, hi);
 }
 void normal_(Tensor& t, float mean, float stddev) {
+    if (t_skip) return;
     NoGradGuard ng;
     t.normal_(mean, stddev);
 }
