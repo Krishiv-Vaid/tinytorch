@@ -147,7 +147,17 @@ Tensor TransformerLM::run(const std::vector<int64_t>& tokens, int64_t B, KVCache
     if (cache) cache->length += T;
     if (last_only) x = x.narrow(1, T - 1, 1);
     x = norm->forward(x);
-    return head ? head->forward(x) : linear(x, token_embedding);
+    if (head) return head->forward(x);
+    if (tied_head_q && !GradMode::enabled()) return linear_int8(x, *tied_head_q);
+    return linear(x, token_embedding);
+}
+
+void TransformerLM::quantize_int8() {
+    for (auto& b : blocks)
+        for (auto& l : {b->attn->wq, b->attn->wk, b->attn->wv, b->attn->wo, b->mlp->up, b->mlp->gate, b->mlp->down})
+            if (l) l->quantize_int8();
+    if (head) head->quantize_int8();
+    else tied_head_q = std::make_shared<Int8Weight>(Int8Weight::quantize(token_embedding));
 }
 
 Tensor TransformerLM::forward(const std::vector<int64_t>& tokens, int64_t batch) { return run(tokens, batch, nullptr, {}, false); }

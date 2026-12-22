@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "tinytorch/ops.h"
+#include "tinytorch/quant.h"
 
 namespace tt::nn {
 
@@ -96,6 +97,10 @@ public:
     Tensor forward(const Tensor& x) override;
     std::string name() const override;
     Tensor weight, bias;  // weight [out, in], bias [out]
+    // Set by quantize_int8(): forward uses it whenever grad mode is off. The
+    // float weight is kept, so training still works.
+    std::shared_ptr<const Int8Weight> qweight;
+    void quantize_int8() { qweight = std::make_shared<Int8Weight>(Int8Weight::quantize(weight)); }
 private:
     int64_t in_, out_;
 };

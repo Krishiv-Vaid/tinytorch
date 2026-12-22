@@ -252,3 +252,30 @@ TEST_CASE("json: escapes, numbers and malformed input") {
     }
     CHECK_THROWS_AS(json::parse(std::string(100000, '[')), Error);  // no stack overflow
 }
+
+TEST_CASE("int8: per-row error bound, both product paths, model integration") {
+    manual_seed(11);
+    Tensor w = Tensor::randn({67, 130});
+    w.select(0, 3).zero_();                    // an all-zero row
+    w.select(0, 5).mul_(1000.0f);              // a large row does not hurt the others
+    const Int8Weight q = Int8Weight::quantize(w);
+    const Tensor d = q.dequantize();
+    for (int64_t o = 0; o < 67; ++o)
+        CHECK(max_abs_diff(d.select(0, o).contiguous(), w.select(0, o).contiguous()) <= q.scale[size_t(o)] * 0.5f * 1.0001f);
+    CHECK(d.select(0, 3).abs().sum().item() == 0.0f);
+    const Tensor bias = Tensor::randn({67});
+    for (int64_t rows : {1, 3, 4, 5, 40}) {  // vector path for <= 4 rows, blocked gemm above
+        const Tensor x = Tensor::randn({rows, 130});
+        CHECK(max_abs_diff(linear_int8(x, q, bias), linear(x, d, bias)) < 2e-3f * 1000.0f);
+        CHECK(max_abs_diff(linear_int8(x, q), linear(x, d)) < 1e-3f * 1000.0f);
+    }
+    CHECK_THROWS_AS(linear_int8(Tensor::ones({2, 130}, true), q), Error);
+    nn::TransformerLM m(tiny(true));
+    NoGradGuard ng;
+    const auto t = ids(10, 50, 2);
+    const Tensor ref = m.forward(t, 1);
+    m.quantize_int8();
+    const Tensor got = m.forward(t, 1);
+    CHECK(max_abs_diff(got, ref) < 0.05f * ref.abs().max().item());
+    CHECK(max_abs_diff(got, ref) > 0.0f);  // the int8 path really ran
+}

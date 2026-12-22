@@ -206,7 +206,10 @@ Linear::Linear(int64_t in, int64_t out, bool use_bias) : in_(in), out_(out) {
         init::uniform_(bias, -bound, bound);
     }
 }
-Tensor Linear::forward(const Tensor& x) { return linear(x, weight, bias); }
+Tensor Linear::forward(const Tensor& x) {
+    if (qweight && !GradMode::enabled()) return linear_int8(x, *qweight, bias);
+    return linear(x, weight, bias);
+}
 std::string Linear::name() const {
     return "Linear(" + std::to_string(in_) + " -> " + std::to_string(out_) + (bias.defined() ? "" : ", no bias") + ")";
 }

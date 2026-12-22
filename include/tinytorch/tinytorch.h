@@ -12,6 +12,7 @@
 #include "tinytorch/ops.h"
 #include "tinytorch/optim.h"
 #include "tinytorch/parallel.h"
+#include "tinytorch/quant.h"
 #include "tinytorch/random.h"
 #include "tinytorch/safetensors.h"
 #include "tinytorch/shape.h"

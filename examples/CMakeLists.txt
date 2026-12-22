@@ -1,4 +1,4 @@
-foreach(name quickstart spiral mnist)
-  add_executable(${name} ${name}.cpp)
-  target_link_libraries(${name} PRIVATE tinytorch)
+foreach(ex quickstart spiral mnist char_lm generate)
+  add_executable(${ex} ${ex}.cpp)
+  target_link_libraries(${ex} PRIVATE tinytorch)
 endforeach()

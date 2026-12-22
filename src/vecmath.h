@@ -21,6 +21,8 @@ struct Kernels {
     double (*sum_sq_dev)(int64_t n, const float* x, double mean);  // sum (x - mean)^2
     // out[j] = x . (y + j * stride) for j in 0..3, accumulated in float.
     void (*dot4)(int64_t n, const float* x, const float* y, int64_t stride, float* out);
+    // out[j] = x . w_j for int8 rows w_j = w + j * stride, j in 0..3 (exact int8 -> float).
+    void (*dot4_i8)(int64_t n, const float* x, const int8_t* w, int64_t stride, float* out);
     void (*scale)(int64_t n, float a, float* x);
     void (*axpy)(int64_t n, float a, const float* x, float* y);
 };

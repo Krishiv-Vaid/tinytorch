@@ -99,12 +99,16 @@ public:
     // the pad counts: padded positions are hidden and real ones numbered from 0.
     Tensor step(const std::vector<int64_t>& tokens, int64_t batch, KVCache& cache, const std::vector<int64_t>& left_pad = {});
 
+    // Int8 weights for every linear layer and the output head (inference only;
+    // embeddings and norms stay float).
+    void quantize_int8();
     const TransformerConfig& config() const { return cfg_; }
     std::string name() const override;
     Tensor token_embedding, position_embedding;  // position_embedding only if !rotary
     std::vector<std::shared_ptr<TransformerBlock>> blocks;
     ModulePtr norm;
     std::shared_ptr<Linear> head;  // null when tied to token_embedding
+    std::shared_ptr<const Int8Weight> tied_head_q;
 
 private:
     Tensor run(const std::vector<int64_t>& tokens, int64_t batch, KVCache* cache, const std::vector<int64_t>& left_pad, bool last_only);

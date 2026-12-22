@@ -35,6 +35,7 @@ add_library(tinytorch
   src/ops_reduce.cpp
   src/optim.cpp
   src/parallel.cpp
+  src/quant.cpp
   src/random.cpp
   src/safetensors.cpp
   src/shape.cpp
