@@ -3,8 +3,10 @@
 //
 // Text is split by the GPT-2 pattern (contractions, letters, numbers, other
 // symbols, whitespace), each piece is spelled in bytes, and the
-// lowest-ranked merge is applied until none is left. Every byte is a token, so
-// any input, valid UTF-8 or not, encodes and decodes to itself.
+// lowest-ranked merge is applied until none is left. When every byte is a token
+// (always true for trained vocabularies and GPT-2), any input, valid UTF-8 or
+// not, encodes and decodes to itself. Some published vocabularies lack a few
+// control bytes; those are skipped, as the Hugging Face tokenizers do.
 
 #include <cstdint>
 #include <map>
@@ -32,6 +34,7 @@ public:
     std::string token_bytes(int64_t id) const;
 
     int64_t vocab_size() const { return int64_t(tokens_.size()); }
+    bool covers_all_bytes() const;
     int64_t special_id(const std::string& s) const;  // -1 if unknown
 
 private:

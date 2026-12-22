@@ -357,7 +357,9 @@ std::shared_ptr<TransformerLM> load_llama(const json::Value& c, const SafeTensor
     require(!c.get_bool("attention_bias", false) && !c.get_bool("mlp_bias", false), "biases");
     require(c.get_int("head_dim", t.dim / t.heads) == t.dim / t.heads, "head_dim");
     auto m = std::make_shared<TransformerLM>(t);
-    assign(m->token_embedding, f.tensor("model.embed_tokens.weight"), "embed_tokens");
+    // A tied matrix may be stored under either of its two names.
+    const bool only_head = t.tie_embeddings && !f.contains("model.embed_tokens.weight");
+    assign(m->token_embedding, f.tensor(only_head ? "lm_head.weight" : "model.embed_tokens.weight"), "embed_tokens");
     for (int64_t i = 0; i < t.layers; ++i) {
         const std::string p = "model.layers." + std::to_string(i) + ".";
         auto& b = *m->blocks[size_t(i)];

@@ -160,8 +160,7 @@ void Tokenizer::add_token(int64_t id, std::string bytes) {
 void Tokenizer::finish() {
     for (int b = 0; b < 256; ++b) {
         auto it = ids_.find(std::string(1, char(b)));
-        TT_CHECK(it != ids_.end(), "tokenizer: vocabulary has no token for byte ", b);
-        byte_id_[b] = int32_t(it->second);
+        byte_id_[b] = it == ids_.end() ? -1 : int32_t(it->second);
     }
     for (size_t r = 0; r < merges_.size(); ++r) {
         const auto [a, b] = merges_[r];
@@ -169,6 +168,10 @@ void Tokenizer::finish() {
         TT_CHECK(it != ids_.end(), "tokenizer: merge ", r, " produces a string that is not in the vocabulary");
         merge_of_.try_emplace(pair_key(a, b), Merge{int32_t(r), int32_t(it->second)});
     }
+}
+
+bool Tokenizer::covers_all_bytes() const {
+    return std::all_of(std::begin(byte_id_), std::end(byte_id_), [](int32_t i) { return i >= 0; });
 }
 
 int64_t Tokenizer::special_id(const std::string& s) const {
@@ -191,16 +194,16 @@ std::string Tokenizer::decode(const std::vector<int64_t>& ids) const {
 // Entries go stale when a neighbour merges first and are skipped when popped:
 // O(n log n) even for one very long word.
 void Tokenizer::encode_piece(std::string_view piece, std::vector<int64_t>& out) const {
-    const int32_t n = int32_t(piece.size());
-    if (n == 1) {
-        out.push_back(byte_id_[static_cast<unsigned char>(piece[0])]);
-        return;
-    }
     struct Sym {
         int32_t id, prev, next;
     };
-    std::vector<Sym> s(static_cast<size_t>(n));
-    for (int32_t i = 0; i < n; ++i) s[size_t(i)] = {byte_id_[static_cast<unsigned char>(piece[size_t(i)])], i - 1, i + 1 < n ? i + 1 : -1};
+    std::vector<Sym> s;
+    s.reserve(piece.size());
+    for (char c : piece)
+        if (const int32_t id = byte_id_[static_cast<unsigned char>(c)]; id >= 0) s.push_back({id, int32_t(s.size()) - 1, int32_t(s.size()) + 1});
+    if (s.empty()) return;
+    s.back().next = -1;
+    const auto n = int32_t(s.size());
     struct Cand {
         int32_t rank, pos, left, right, id;
         bool operator>(const Cand& o) const { return rank != o.rank ? rank > o.rank : pos > o.pos; }

@@ -20,3 +20,7 @@ add_test(NAME tinytorch_tests COMMAND tinytorch_tests)
 # The portable kernel must pass the same suite.
 add_test(NAME tinytorch_tests_generic_gemm COMMAND tinytorch_tests -tc=*gemm*,*matmul*,*conv*,*linear*)
 set_tests_properties(tinytorch_tests_generic_gemm PROPERTIES ENVIRONMENT TT_GEMM_KERNEL=generic)
+
+# Comparison with PyTorch on pretrained weights; needs files made by tools/make_reference.py.
+add_executable(reference_check reference_check.cpp)
+target_link_libraries(reference_check PRIVATE tinytorch)
