@@ -10,7 +10,8 @@ add_executable(tinytorch_tests
   test_nn.cpp
   test_ops.cpp
   test_shape.cpp
-  test_tensor.cpp)
+  test_tensor.cpp
+  test_vecmath.cpp)
 target_link_libraries(tinytorch_tests PRIVATE tinytorch)
 target_include_directories(tinytorch_tests PRIVATE third_party)
 add_test(NAME tinytorch_tests COMMAND tinytorch_tests)

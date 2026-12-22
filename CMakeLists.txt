@@ -34,7 +34,8 @@ add_library(tinytorch
   src/parallel.cpp
   src/random.cpp
   src/shape.cpp
-  src/tensor.cpp)
+  src/tensor.cpp
+  src/vecmath.cpp)
 add_library(TinyTorch::tinytorch ALIAS tinytorch)
 target_include_directories(tinytorch PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

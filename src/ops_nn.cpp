@@ -52,6 +52,21 @@ TensorT<T> softmax_impl(const TensorT<T>& a, int64_t dim, bool log) {
     const T* x = a.data();
     T* y = out.data();
     for_each_row(a.shape(), a.strides(), dim, [&](int64_t io, int64_t oo) {
+        if constexpr (std::is_same_v<T, float>) {
+            if (si == 1 && so == 1) {
+                const vec::Kernels& vk = vec::kernels();
+                float mx = vk.max(n, x + io);
+                if (!std::isfinite(mx)) mx = 0.0f;
+                const double sm = vk.exp_shift_sum(n, x + io, mx, y + oo);
+                if (log) {
+                    const float lse = mx + float(std::log(sm));
+                    for (int64_t k = 0; k < n; ++k) y[oo + k] = x[io + k] - lse;
+                } else {
+                    vk.scale(n, float(1.0 / sm), y + oo);
+                }
+                return;
+            }
+        }
         T m = -std::numeric_limits<T>::infinity();
         for (int64_t k = 0; k < n; ++k) m = std::max(m, x[io + k * si]);
         if (!std::isfinite(m)) m = T(0);
@@ -131,6 +146,16 @@ TensorT<T> cross_entropy(const TensorT<T>& logits, const std::vector<int64_t>& t
         for (int64_t i = b; i < e; ++i) {
             const T* r = x.data() + i * C;
             T* p = probs.data() + i * C;
+            if constexpr (std::is_same_v<T, float>) {
+                const vec::Kernels& vk = vec::kernels();
+                const float mx = vk.max(C, r);
+                const double sm = vk.exp_shift_sum(C, r, mx, p), lse_f = double(mx) + std::log(sm);
+                vk.scale(C, float(1.0 / sm), p);
+                const double mean_x = eps > 0 ? vk.sum(C, r) / double(C) : 0.0;
+                row_loss[size_t(i)] = (1.0 - double(eps)) * (lse_f - double(r[targets[size_t(i)]])) +
+                                      double(eps) * (lse_f - mean_x);
+                continue;
+            }
             T m = r[0];
             for (int64_t k = 1; k < C; ++k) m = std::max(m, r[k]);
             double s = 0, sum_x = 0;
@@ -291,18 +316,26 @@ TensorT<T> layer_norm(const TensorT<T>& x_in, const TensorT<T>& w, const TensorT
         for (int64_t r = r0; r < r1; ++r) {
             const T* xp = x.data() + r * D;
             double mu = 0, var = 0;
-            for (int64_t k = 0; k < D; ++k) mu += xp[k];
-            mu /= double(D);
-            for (int64_t k = 0; k < D; ++k) var += (xp[k] - mu) * (xp[k] - mu);
+            if constexpr (std::is_same_v<T, float>) {
+                mu = vec::kernels().sum(D, xp) / double(D);
+                var = vec::kernels().sum_sq_dev(D, xp, mu);
+            } else {
+                for (int64_t k = 0; k < D; ++k) mu += xp[k];
+                mu /= double(D);
+                for (int64_t k = 0; k < D; ++k) var += (xp[k] - mu) * (xp[k] - mu);
+            }
             var /= double(D);
             const T rs = T(1.0 / std::sqrt(var + double(eps)));
             rstd[size_t(r)] = rs;
             T* hp = xhat.data() + r * D;
             T* op = out.data() + r * D;
-            for (int64_t k = 0; k < D; ++k) {
-                hp[k] = T(xp[k] - mu) * rs;
-                op[k] = hp[k] * (wc.defined() ? wc.data()[k] : T(1)) + (bc.defined() ? bc.data()[k] : T(0));
-            }
+            const T muf = T(mu);
+            for (int64_t k = 0; k < D; ++k) hp[k] = (xp[k] - muf) * rs;
+            std::copy_n(hp, D, op);
+            if (wc.defined())
+                for (int64_t k = 0; k < D; ++k) op[k] *= wc.data()[k];
+            if (bc.defined())
+                for (int64_t k = 0; k < D; ++k) op[k] += bc.data()[k];
         }
     });
     if (any_requires_grad<T>({&x_in, &w, &b})) {

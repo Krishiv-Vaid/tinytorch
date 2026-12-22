@@ -5,6 +5,7 @@
 
 #include "strided.h"
 #include "tinytorch/ops.h"
+#include "vecmath.h"
 
 namespace tt::detail {
 
@@ -48,6 +49,32 @@ template <class T, class F>
 TensorT<T> unary_map(const TensorT<T>& a, F f) {
     TensorT<T> out = TensorT<T>::empty(a.shape());
     map1<T>(a.shape(), out.data(), out.strides().data(), a.data(), a.strides().data(), f);
+    return out;
+}
+
+// out = kernel(a) with a vectorised float kernel; strided rows go through a
+// small contiguous buffer.
+inline TensorT<float> unary_map_vec(const TensorT<float>& a, vec::Unary kernel) {
+    TensorT<float> out = TensorT<float>::empty(a.shape());
+    strided_for<2, float>(a.shape(), {out.data(), a.data()}, {out.strides().data(), a.strides().data()},
+                          [&](int64_t n, std::array<float*, 2> p, std::array<int64_t, 2> s) {
+                              if (s[0] == 1 && s[1] == 1) return kernel(n, p[1], p[0]);
+                              float buf[256];
+                              for (int64_t i = 0; i < n; i += 256) {
+                                  const int64_t m = std::min<int64_t>(256, n - i);
+                                  for (int64_t j = 0; j < m; ++j) buf[j] = p[1][(i + j) * s[1]];
+                                  kernel(m, buf, buf);
+                                  for (int64_t j = 0; j < m; ++j) p[0][(i + j) * s[0]] = buf[j];
+                              }
+                          });
+    return out;
+}
+
+// out = g * f'(x) with a vectorised float kernel; falls back to dense copies for views.
+inline TensorT<float> grad_map_vec(const TensorT<float>& g_in, const TensorT<float>& x_in, vec::UnaryGrad kernel) {
+    const TensorT<float> g = g_in.contiguous(), x = x_in.contiguous();
+    TensorT<float> out = TensorT<float>::empty(x.shape());
+    parallel_for(0, x.numel(), 1 << 14, [&](int64_t b, int64_t e) { kernel(e - b, g.data() + b, x.data() + b, out.data() + b); });
     return out;
 }
 

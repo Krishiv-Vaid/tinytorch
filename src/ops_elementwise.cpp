@@ -129,21 +129,32 @@ TensorT<T> where(const TensorT<T>& cond, const TensorT<T>& a, const TensorT<T>& 
 
 namespace {
 
+// f elementwise; float tensors use the vectorised kernel when there is one.
+template <class T, class F>
+TensorT<T> forward_map(const TensorT<T>& a, const F& f, [[maybe_unused]] vec::Unary kernel) {
+    if constexpr (std::is_same_v<T, float>)
+        if (kernel) return detail::unary_map_vec(a, kernel);
+    return unary_map(a, f);
+}
+
 // Tag: the derivative is piecewise constant, so its own derivative is 0.
 struct LocallyConstant {};
 
 // Unary op whose derivative is a function of the input: dx = g * d(x). `dt` is
 // the same derivative written with recorded ops, used under create_graph.
 template <class T, class F, class D, class DT>
-TensorT<T> unary_in(const TensorT<T>& a, const char* name, F f, D d, DT dt) {
-    TensorT<T> out = unary_map(a, f);
+TensorT<T> unary_in(const TensorT<T>& a, const char* name, F f, D d, DT dt, vec::Unary vf = nullptr,
+                    vec::UnaryGrad vd = nullptr) {
+    TensorT<T> out = forward_map(a, f, vf);
     if (any_requires_grad<T>({&a})) {
         Saved<T> sa(a);
-        set_history<T>(out, name, {&a}, [sa, d, dt](const TensorT<T>& g) -> Grads<T> {
+        set_history<T>(out, name, {&a}, [sa, d, dt, vd](const TensorT<T>& g) -> Grads<T> {
             if (GradMode::enabled()) {
                 if constexpr (std::is_same_v<DT, LocallyConstant>) return {mul(g, unary_map(sa.get(), d))};
                 else return {mul(g, dt(sa.get()))};
             }
+            if constexpr (std::is_same_v<T, float>)
+                if (vd) return {detail::grad_map_vec(g, sa.get(), vd)};
             return {binary_map(g, sa.get(), [d](T gg, T x) { return gg * d(x); })};
         }, true);
     }
@@ -152,8 +163,8 @@ TensorT<T> unary_in(const TensorT<T>& a, const char* name, F f, D d, DT dt) {
 
 // Unary op whose derivative is a function of the output: dx = g * d(y).
 template <class T, class F, class D, class DT>
-TensorT<T> unary_out(const TensorT<T>& a, const char* name, F f, D d, DT dt) {
-    TensorT<T> out = unary_map(a, f);
+TensorT<T> unary_out(const TensorT<T>& a, const char* name, F f, D d, DT dt, vec::Unary vf = nullptr) {
+    TensorT<T> out = forward_map(a, f, vf);
     if (any_requires_grad<T>({&a})) {
         const detail::SavedOutput<T> so(out);
         set_history<T>(out, name, {&a}, [so, d, dt](const TensorT<T>& g) -> Grads<T> {
@@ -217,7 +228,7 @@ TensorT<T> neg(const TensorT<T>& a) {
 template <class T>
 TensorT<T> exp(const TensorT<T>& a) {
     return unary_out(a, "ExpBackward", [](T x) { return std::exp(x); }, [](T y) { return y; },
-                     [](const TensorT<T>& y) { return y; });
+                     [](const TensorT<T>& y) { return y; }, vec::kernels().exp);
 }
 template <class T>
 TensorT<T> log(const TensorT<T>& a) {
@@ -289,7 +300,8 @@ TensorT<T> gelu(const TensorT<T>& a) {
             const TensorT<T> x2 = square(x), th = tanh(mul_scalar(mul(x, add_scalar(mul_scalar(x2, c), T(1))), k));
             const TensorT<T> du = mul_scalar(add_scalar(mul_scalar(x2, T(3) * c), T(1)), k);
             return mul_scalar(add(add_scalar(th, T(1)), mul(mul(x, rsub_scalar(square(th), T(1))), du)), T(0.5));
-        });
+        },
+        vec::kernels().gelu, vec::kernels().gelu_grad);
 }
 template <class T>
 TensorT<T> silu(const TensorT<T>& a) {
@@ -301,7 +313,8 @@ TensorT<T> silu(const TensorT<T>& a) {
                     [](const TensorT<T>& x) {
                         const TensorT<T> s = sigmoid(x);
                         return mul(s, add_scalar(mul(x, rsub_scalar(s, T(1))), T(1)));
-                    });
+                    },
+                    vec::kernels().silu, vec::kernels().silu_grad);
 }
 template <class T>
 TensorT<T> sigmoid(const TensorT<T>& a) {
@@ -313,12 +326,12 @@ TensorT<T> sigmoid(const TensorT<T>& a) {
                          return e / (T(1) + e);
                      },
                      [](T y) { return y * (T(1) - y); },
-                     [](const TensorT<T>& y) { return mul(y, rsub_scalar(y, T(1))); });
+                     [](const TensorT<T>& y) { return mul(y, rsub_scalar(y, T(1))); }, vec::kernels().sigmoid);
 }
 template <class T>
 TensorT<T> tanh(const TensorT<T>& a) {
     return unary_out(a, "TanhBackward", [](T x) { return std::tanh(x); }, [](T y) { return T(1) - y * y; },
-                     [](const TensorT<T>& y) { return rsub_scalar(square(y), T(1)); });
+                     [](const TensorT<T>& y) { return rsub_scalar(square(y), T(1)); }, vec::kernels().tanh);
 }
 template <class T>
 TensorT<T> clamp(const TensorT<T>& a, T lo, T hi) {
