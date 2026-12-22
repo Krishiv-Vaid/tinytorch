@@ -149,6 +149,7 @@ TensorT<T> unary_in(const TensorT<T>& a, const char* name, F f, D d, DT dt, vec:
     if (any_requires_grad<T>({&a})) {
         Saved<T> sa(a);
         set_history<T>(out, name, {&a}, [sa, d, dt, vd](const TensorT<T>& g) -> Grads<T> {
+            (void)dt, (void)vd;  // unused in some instantiations (if constexpr)
             if (GradMode::enabled()) {
                 if constexpr (std::is_same_v<DT, LocallyConstant>) return {mul(g, unary_map(sa.get(), d))};
                 else return {mul(g, dt(sa.get()))};

@@ -207,7 +207,11 @@ TT_INLINE void dot4_i8_loop(int64_t n, const float* x, const int8_t* w, int64_t 
 TT_DEFINE(baseline, , false)
 #if TT_VEC_X86
 TT_DEFINE(avx2_fma, __attribute__((target("avx2,fma"))), true)
+#if defined(__clang__)
+TT_DEFINE(avx512, __attribute__((target("avx512f,avx512dq,avx512bw,avx512vl,fma"))), true)
+#else  // GCC would otherwise use 256-bit vectors in AVX-512 code
 TT_DEFINE(avx512, __attribute__((target("avx512f,avx512dq,avx512bw,avx512vl,fma,prefer-vector-width=512"))), true)
+#endif
 #endif
 
 }  // namespace

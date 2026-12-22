@@ -132,7 +132,7 @@ int main(int argc, char** argv) {
     };
     if (quick) shapes = {{256, 256, 256, "square"}, {1024, 1024, 1024, "square"}};
     if (!csv) {
-        std::printf("TinyTorch GEMM benchmark. Active kernel: %s", tt::gemm_kernel_name());
+        std::printf("TinyTorch GEMM benchmark (fastest of repeated runs).\n\n%s\nActive kernel: %s", environment().c_str(), tt::gemm_kernel_name());
 #ifdef TT_HAVE_OPENBLAS
         std::printf("; OpenBLAS core: %s", openblas_get_corename());
 #endif

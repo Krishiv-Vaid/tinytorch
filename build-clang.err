@@ -1,0 +1,90 @@
+In file included from /home/user/tinytorch/src/json.cpp:1:
+In file included from /home/user/tinytorch/src/json.h:6:
+In file included from /usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/memory:65:
+In file included from /usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/allocator.h:46:
+In file included from /usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/x86_64-linux-gnu/c++/13/bits/c++allocator.h:33:
+In file included from /usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/new_allocator.h:36:
+In file included from /usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/move.h:37:
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/type_traits:979:21: error: static assertion failed due to requirement 'std::__is_complete_or_unbounded(std::__type_identity<std::pair<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, tt::json::Value>>{})': template argument must be a complete class or an unbounded array
+  979 |       static_assert(std::__is_complete_or_unbounded(__type_identity<_Tp>{}),
+      |                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/stl_construct.h:188:21: note: in instantiation of template class 'std::is_destructible<std::pair<std::basic_string<char>, tt::json::Value>>' requested here
+  188 |       static_assert(is_destructible<_Value_type>::value,
+      |                     ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/alloc_traits.h:948:12: note: in instantiation of function template specialization 'std::_Destroy<std::pair<std::basic_string<char>, tt::json::Value> *>' requested here
+  948 |       std::_Destroy(__first, __last);
+      |            ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/stl_vector.h:735:7: note: in instantiation of function template specialization 'std::_Destroy<std::pair<std::basic_string<char>, tt::json::Value> *, std::pair<std::basic_string<char>, tt::json::Value>>' requested here
+  735 |         std::_Destroy(this->_M_impl._M_start, this->_M_impl._M_finish,
+      |              ^
+/home/user/tinytorch/src/json.h:14:8: note: in instantiation of member function 'std::vector<std::pair<std::basic_string<char>, tt::json::Value>>::~vector' requested here
+   14 | struct Value {
+      |        ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/stl_construct.h:88:15: note: in implicit destructor for 'tt::json::Value' first required here
+   88 |         __location->~_Tp();
+      |                      ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/stl_construct.h:149:12: note: (skipping 11 contexts in backtrace; use -ftemplate-backtrace-limit=0 to see all)
+  149 |       std::destroy_at(__pointer);
+      |            ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/type_traits:161:30: note: in instantiation of template class 'std::__is_implicitly_default_constructible<tt::json::Value>' requested here
+  161 |                                       __enable_if_t<bool(_Bn::value)>...>;
+      |                                                          ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/type_traits:177:16: note: while substituting explicitly-specified template arguments into function template '__and_fn' 
+  177 |     : decltype(__detail::__and_fn<_Bn...>(0))
+      |                ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/type_traits:182:29: note: in instantiation of template class 'std::__and_<std::__is_implicitly_default_constructible<std::basic_string<char>>, std::__is_implicitly_default_constructible<tt::json::Value>>' requested here
+  182 |     : __bool_constant<!bool(_Pp::value)>
+      |                             ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/stl_pair.h:247:16: note: in instantiation of template class 'std::__not_<std::__and_<std::__is_implicitly_default_constructible<std::basic_string<char>>, std::__is_implicitly_default_constructible<tt::json::Value>>>' requested here
+  247 |       explicit(__not_<__and_<__is_implicitly_default_constructible<_T1>,
+      |                ^
+/home/user/tinytorch/src/json.cpp:13:23: note: in instantiation of template class 'std::pair<std::basic_string<char>, tt::json::Value>' requested here
+   13 |     for (auto& [k, v] : object)
+      |                       ^
+In file included from /home/user/tinytorch/src/json.cpp:1:
+In file included from /home/user/tinytorch/src/json.h:10:
+In file included from /usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/vector:66:
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/stl_vector.h:370:35: error: arithmetic on a pointer to an incomplete type 'std::pair<std::basic_string<char>, tt::json::Value>'
+  370 |                       _M_impl._M_end_of_storage - _M_impl._M_start);
+      |                       ~~~~~~~~~~~~~~~~~~~~~~~~~ ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/stl_vector.h:733:7: note: in instantiation of member function 'std::_Vector_base<std::pair<std::basic_string<char>, tt::json::Value>, std::allocator<std::pair<std::basic_string<char>, tt::json::Value>>>::~_Vector_base' requested here
+  733 |       ~vector() _GLIBCXX_NOEXCEPT
+      |       ^
+/home/user/tinytorch/src/json.h:14:8: note: in instantiation of member function 'std::vector<std::pair<std::basic_string<char>, tt::json::Value>>::~vector' requested here
+   14 | struct Value {
+      |        ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/stl_construct.h:88:15: note: in implicit destructor for 'tt::json::Value' first required here
+   88 |         __location->~_Tp();
+      |                      ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/stl_construct.h:149:12: note: in instantiation of function template specialization 'std::destroy_at<tt::json::Value>' requested here
+  149 |       std::destroy_at(__pointer);
+      |            ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/stl_construct.h:163:11: note: in instantiation of function template specialization 'std::_Destroy<tt::json::Value>' requested here
+  163 |             std::_Destroy(std::__addressof(*__first));
+      |                  ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/stl_construct.h:193:35: note: (skipping 9 contexts in backtrace; use -ftemplate-backtrace-limit=0 to see all)
+  193 |         return std::_Destroy_aux<false>::__destroy(__first, __last);
+      |                                          ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/type_traits:161:30: note: in instantiation of template class 'std::__is_implicitly_default_constructible<tt::json::Value>' requested here
+  161 |                                       __enable_if_t<bool(_Bn::value)>...>;
+      |                                                          ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/type_traits:177:16: note: while substituting explicitly-specified template arguments into function template '__and_fn' 
+  177 |     : decltype(__detail::__and_fn<_Bn...>(0))
+      |                ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/type_traits:182:29: note: in instantiation of template class 'std::__and_<std::__is_implicitly_default_constructible<std::basic_string<char>>, std::__is_implicitly_default_constructible<tt::json::Value>>' requested here
+  182 |     : __bool_constant<!bool(_Pp::value)>
+      |                             ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/stl_pair.h:247:16: note: in instantiation of template class 'std::__not_<std::__and_<std::__is_implicitly_default_constructible<std::basic_string<char>>, std::__is_implicitly_default_constructible<tt::json::Value>>>' requested here
+  247 |       explicit(__not_<__and_<__is_implicitly_default_constructible<_T1>,
+      |                ^
+/home/user/tinytorch/src/json.cpp:13:23: note: in instantiation of template class 'std::pair<std::basic_string<char>, tt::json::Value>' requested here
+   13 |     for (auto& [k, v] : object)
+      |                       ^
+/usr/bin/../lib/gcc/x86_64-linux-gnu/13/../../../../include/c++/13/bits/stl_iterator.h:2992:12: note: definition of 'std::pair<std::basic_string<char>, tt::json::Value>' is not complete until the closing '}'
+ 2992 |     struct pair;
+      |            ^
+2 errors generated.
+gmake[2]: *** [CMakeFiles/tinytorch.dir/build.make:160: CMakeFiles/tinytorch.dir/src/json.cpp.o] Error 1
+gmake[2]: *** Waiting for unfinished jobs....
+gmake[1]: *** [CMakeFiles/Makefile2:154: CMakeFiles/tinytorch.dir/all] Error 2
+gmake: *** [Makefile:146: all] Error 2

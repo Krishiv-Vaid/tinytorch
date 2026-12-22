@@ -12,6 +12,15 @@
 namespace tt::json {
 
 struct Value {
+    // Defined in json.cpp, where Value is complete: a vector of pairs holding
+    // the type being defined is not allowed to be instantiated earlier.
+    Value();
+    ~Value();
+    Value(const Value&);
+    Value(Value&&) noexcept;
+    Value& operator=(const Value&);
+    Value& operator=(Value&&) noexcept;
+
     enum Kind { Null, Bool, Number, String, Array, Object } kind = Null;
     bool boolean = false;
     double number = 0;
