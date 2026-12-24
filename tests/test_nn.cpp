@@ -25,7 +25,7 @@ TEST_CASE("module parameters, names, train/eval") {
 TEST_CASE("save and load round-trip") {
     manual_seed(1);
     nn::Linear a(5, 3), b(5, 3);
-    const auto path = (std::filesystem::temp_directory_path() / "tinytorch_test.ttsd").string();
+    const auto path = temp_path("tinytorch_test.ttsd").string();
     a.save(path);
     CHECK_FALSE(allclose(a.weight, b.weight));
     b.load(path);

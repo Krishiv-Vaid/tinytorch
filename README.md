@@ -39,7 +39,7 @@ std::cout << tok.decode(out[0]);
 - **Compiled programs equal eager ones** for every op, its gradient and its
   Hessian-vector product; the scheduler equals brute force on 400 random graphs;
   the serving engine equals one-at-a-time generation.
-- **@CASES@ test cases, @ASSERTS@ assertions**, clean under ASan + UBSan and TSan,
+- **156 test cases, 35,677 assertions**, clean under ASan + UBSan and TSan,
   with GCC and Clang at `-Werror`, and with and without OpenMP.
 - **It trains.** MNIST CNN: 99.31% test accuracy in 3 epochs. Character-level
   GPT (1.8M parameters) on Tiny Shakespeare: validation loss 1.55 nats/character
@@ -114,29 +114,89 @@ so compare numbers within a table, not across tables.
 from matmul and softmax (`attention_4t.md`, which also has forward only):
 
 <!-- table attention -->
+| B x H x T x d | causal | tiled ms | textbook ms | speedup | tiled peak MiB | textbook peak MiB |
+|---|---|---:|---:|---:|---:|---:|
+| 4 x 8 x 256 x 64 | yes | 8.2 | 17.5 | 2.1x | 8 | 29 |
+| 4 x 8 x 256 x 64 | no | 12.0 | 15.4 | 1.3x | 8 | 29 |
+| 2 x 8 x 1024 x 64 | yes | 55.6 | 97.7 | 1.8x | 16 | 208 |
+| 2 x 8 x 1024 x 64 | no | 98.7 | 110.3 | 1.1x | 16 | 208 |
+| 1 x 8 x 2048 x 64 | yes | 73.8 | 202.6 | 2.7x | 16 | 408 |
+| 1 x 8 x 2048 x 64 | no | 132.9 | 188.5 | 1.4x | 16 | 408 |
+| 1 x 4 x 4096 x 64 | yes | 132.0 | 421.7 | 3.2x | 16 | 840 |
+| 1 x 4 x 4096 x 64 | no | 266.4 | 391.2 | 1.5x | 16 | 840 |
+| 1 x 8 x 1024 x 128 | yes | 30.2 | 57.5 | 1.9x | 16 | 108 |
+| 1 x 8 x 1024 x 128 | no | 54.8 | 52.6 | 1.0x | 16 | 108 |
 <!-- end -->
 
 **Compiled programs** against eager execution, 4 threads (`compile_4t.md`):
 
 <!-- table compile -->
+| workload | variant | ms | speedup | memory MiB | ops | compile ms |
+|---|---|---:|---:|---:|---:|---:|
+| 12 elementwise ops, 1M floats | eager | 1.61 (1.50-1.88) | 1.00x | 16.00 | 12 |  |
+| 12 elementwise ops, 1M floats | compiled, no fusion | 1.59 (1.47-2.02) | 1.01x | 12.00 | 12 | 27 |
+| 12 elementwise ops, 1M floats | compiled | 0.81 (0.75-0.91) | 1.99x | 4.00 | 1 | 22 |
+| 12 elementwise ops, 1M floats | compiled, min-peak order | 0.79 (0.73-0.93) | 2.03x | 4.00 | 1 | 22 |
+| MLP training step (4 x 256, batch 128) | eager | 1.24 (1.18-1.42) | 1.00x | 2.38 | 49 |  |
+| MLP training step (4 x 256, batch 128) | compiled, no fusion | 1.35 (1.29-1.49) | 0.92x | 2.25 | 45 | 9 |
+| MLP training step (4 x 256, batch 128) | compiled | 1.08 (1.03-1.16) | 1.15x | 2.25 | 28 | 9 |
+| MLP training step (4 x 256, batch 128) | compiled, min-peak order | 1.07 (1.03-1.16) | 1.16x | 2.25 | 28 | 8 |
+| transformer block, gradients (B 4, T 128, D 128) | eager | 3.79 (3.23-4.67) | 1.00x | 5.77 | 135 |  |
+| transformer block, gradients (B 4, T 128, D 128) | compiled, no fusion | 4.27 (3.70-5.32) | 0.89x | 9.08 | 114 | 23 |
+| transformer block, gradients (B 4, T 128, D 128) | compiled | 3.84 (3.31-5.00) | 0.99x | 6.33 | 79 | 19 |
+| transformer block, gradients (B 4, T 128, D 128) | compiled, min-peak order | 3.92 (3.31-4.92) | 0.96x | 6.33 | 79 | 19 |
+| transformer block, Hessian-vector product | eager | 12.18 (11.81-12.78) | 1.00x | 30.02 | 358 |  |
+| transformer block, Hessian-vector product | compiled, no fusion | 9.34 (8.98-10.01) | 1.30x | 19.59 | 264 | 53 |
+| transformer block, Hessian-vector product | compiled | 7.99 (7.81-8.41) | 1.52x | 13.85 | 167 | 44 |
+| transformer block, Hessian-vector product | compiled, min-peak order | 7.97 (7.86-8.80) | 1.53x | 12.60 | 167 | 46 |
 <!-- end -->
+
+Compilation pays off for chains of elementwise ops and for Hessian-vector products. It does
+not for transformer gradients, where matmul and attention dominate and the eager backward
+pass already uses fused loops; there it also needs more memory.
 
 **Serving** 12 GPT-2 requests that share a 128-token prefix, 4 threads (`serving_gpt2_4t.md`):
 
 <!-- table serving -->
+| strategy | total s, median (min-max) | new tokens/s | speedup | outputs identical to one at a time |
+|---|---:|---:|---:|---:|
+| one at a time | 4.48 (4.36-4.51) | 50.9 | 1.00x | 12/12 |
+| static batch (padded, waits for the longest) | 2.41 (2.34-2.48) | 94.6 | 1.86x | 12/12 |
+| engine | 2.92 (2.88-2.96) | 78.0 | 1.53x | 12/12 |
+| engine + prefix cache | 1.64 (1.60-1.75) | 138.9 | 2.73x | 12/12 |
 <!-- end -->
 
-@SERVING@
+All strategies produced the same tokens. Without the prefix cache the engine is slower
+than one padded batch here. All requests arrive together, which suits a static batch,
+and the engine computes attention row by row instead of in blocks (the likely reason,
+not profiled). Its gain in this test comes from sharing the prefix.
 
 <!-- table speculative -->
+| proposals per step | tokens/s, median | target calls | accepted | same output |
+|---|---:|---:|---:|---|
+| none | 62.3 | 48 | | |
+| 2 | 61.7 | 16 | 32/32 | yes |
+| 4 | 51.4 | 10 | 38/38 | yes |
+| 8 | 60.1 | 6 | 42/42 | yes |
 <!-- end -->
 
-@SPEC@
+Speculative decoding with an int8 copy of GPT-2 as the draft needs up to 8 times
+fewer passes of the target, but is **not faster**: the draft costs too much relative to the target.
 
 **Decoding**, tokens/s, prompt 128, 64 new tokens (`inference_*.md`):
 
 <!-- table decoding -->
+| model | threads | batch | float32 | int8 weights | prefill float32 | prefill int8 |
+|---|---:|---:|---:|---:|---:|---:|
+| GPT-2 124M | 1 | 1 | 19.6 | 28.9 | 426.4 | 361.9 |
+| GPT-2 124M | 4 | 1 | 62.8 | 129.5 | 950.7 | 1253.7 |
+| GPT-2 124M | 4 | 8 | 135.0 | 125.6 | 1787.7 | 1044.1 |
+| SmolLM2-135M | 1 | 1 | 16.8 | 24.2 | 332.9 | 291.3 |
+| SmolLM2-135M | 4 | 1 | 45.2 | 64.2 | 844.1 | 590.6 |
 <!-- end -->
+
+Int8 weights speed up decoding of single sequences. They slow down most prefills and
+decoding in batches, where dequantisation outweighs the saved memory traffic.
 
 **Vectorised kernels** (one thread, 2^20 floats, median, vs one libm call per element;
 version 1.1): exp 11x, tanh 22x, GELU 32x, GELU backward 23x, SiLU 7x, softmax row 3x
@@ -148,7 +208,13 @@ run (`docs/audit.md`). TinyTorch is clearly slower on small products (0.6x at 64
 
 ## Research
 
-@RESEARCH@
+[research/scheduling](research/scheduling/RESULTS.md) asks how much peak memory
+autograd's execution order wastes compared with a provably optimal one, on 120
+captured graphs, with hypotheses written down first. Four of the five were refuted. The
+search proved optimality for 74 graphs, fewer than predicted. Most solved first-order
+gradients were already within a few percent of optimal, with a CNN as the exception
+(17.7%). Reverse-over-reverse Hessian-vector products after fusion were up to 53%
+above the optimum.
 
 [research/kernel_autotuning](research/kernel_autotuning/README.md) generates 300
 AVX2/AVX-512 micro-kernels (register tiles, unrolling, prefetch), prunes them with

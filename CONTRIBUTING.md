@@ -17,12 +17,14 @@ cmake --build build-asan -j && ctest --test-dir build-asan --output-on-failure
 
 ## Rules for changes
 
-- **New differentiable op:** add a `check(...)` line to `tests/test_gradcheck.cpp`.
-  It runs `gradcheck` and `gradgradcheck`. If the op cannot support second
+- **New differentiable op:** add a case to `tests/op_table.h`. It is then checked in
+  forward mode, in both kinds of Hessian-vector product and by the compiler. Add a
+  `check(...)` line to `tests/test_gradcheck.cpp` as well. If the op cannot support second
   derivatives, leave `twice_differentiable` false so `create_graph` refuses it.
 - **Bug fix:** add a test that fails without the fix.
 - **Performance claim:** add or extend a program in `bench/`, run it, and commit
   the output to `bench/results/` together with the environment block it prints.
+  Then run `python3 tools/readme_tables.py`; tables are never edited by hand.
   Report the median and the spread, and include cases where the change does not help.
 - **Kernels** must keep a portable fallback and must be selected at run time by
   CPU feature, not by compile flags, so one binary runs everywhere.
@@ -37,3 +39,15 @@ pip install torch transformers safetensors tokenizers
 python tools/make_reference.py path/to/hf_model_dir
 ./build/tests/reference_check path/to/hf_model_dir
 ```
+
+## Python
+
+```bash
+pip install . pytest torch
+python -m pytest python/tests
+```
+
+## Studies
+
+State the hypotheses and what would refute them in a commit before the first full
+run. Report every configuration, including failed and unfavourable ones.

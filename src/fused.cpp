@@ -126,19 +126,15 @@ TT_DEFINE(baseline, )
 #if TT_FUSED_X86
 TT_DEFINE(avx2, __attribute__((target("avx2"))))
 TT_DEFINE(avx512, __attribute__((target("avx512f,avx512dq,avx512bw,avx512vl"))))
-#endif
 
 int isa_level() {
-#if TT_FUSED_X86
     static const int level = cpu_has_avx512f() && __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512bw") &&
                                      __builtin_cpu_supports("avx512vl")
                                  ? 2
                                  : (cpu_has_avx2_fma() ? 1 : 0);
     return level;
-#else
-    return 0;
-#endif
 }
+#endif
 
 // An operand as the block loop sees it: dims merged where the memory is regular.
 template <class T>

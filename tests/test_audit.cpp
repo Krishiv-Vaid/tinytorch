@@ -100,7 +100,7 @@ TEST_CASE("audit A9: tied parameters are counted and updated once") {
 }
 
 TEST_CASE("audit A10: malformed state dicts throw and leave the module unchanged") {
-    const auto path = (std::filesystem::temp_directory_path() / "tt_audit_bad.ttsd").string();
+    const auto path = temp_path("tt_audit_bad.ttsd").string();
     nn::Linear l(3, 2);
     l.save(path);
     std::string good;

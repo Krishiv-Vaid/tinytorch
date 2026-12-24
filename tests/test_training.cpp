@@ -11,7 +11,7 @@ using namespace tt::optim;
 
 namespace {
 struct TempFile {
-    std::string path = (std::filesystem::temp_directory_path() / ("tt_test_" + std::to_string(std::random_device{}()))).string();
+    std::string path = temp_path("tt_test").string();
     ~TempFile() { std::remove(path.c_str()); }
 };
 std::shared_ptr<Sequential> small_net() {

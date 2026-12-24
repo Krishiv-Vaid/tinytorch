@@ -19,7 +19,7 @@ std::vector<int64_t> ids(int64_t n, int64_t v, int64_t seed) {
     return r;
 }
 std::filesystem::path temp_dir(const char* n) {
-    auto d = std::filesystem::temp_directory_path() / n;
+    auto d = temp_path(n);
     std::filesystem::remove_all(d);
     std::filesystem::create_directories(d);
     return d;

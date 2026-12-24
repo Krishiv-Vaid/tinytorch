@@ -1,6 +1,37 @@
 # Changelog
 
-## 1.1.0 (unreleased)
+## 1.2.0 (unreleased)
+
+### Fixed (second audit, docs/audit.md)
+- Work of threads that OpenMP did not deliver was skipped, silently (B9).
+- Backward from several roots depended on heap addresses (B13).
+- `gradcheck` accepted NaN gradients and empty comparisons (B2, B3); `reference_check`
+  without arguments passed (B1).
+- Out-of-bounds access in nested `conv2d` backward (B11); exceptions in parallel
+  kernels terminated the process (B10); overflow in range checks (B4, B5).
+- NaN handling in `gelu'` and elsewhere (B6, B7); unversioned attention key mask (B8).
+- `conv_transpose2d` with output padding of a stride or more (B14).
+- Tables in the README are generated from the raw results (B12).
+
+### Added
+- Native forward mode (`ForwardAD`, `make_dual`, `tangent_of`), `jacobian_forward`,
+  forward-over-reverse `hvp`.
+- Second derivatives of attention in O(T) memory; convolution gradients as
+  differentiable ops; stride, padding, dilation per axis and groups; `conv1d`, `conv_transpose2d`.
+- Graph compiler (`compile`), peak-memory schedulers (`schedule.h`), per-op profile
+  with Chrome trace export.
+- `nn::Engine`: continuous batching over a paged, prefix-sharing KV cache.
+  `generate_speculative`.
+- `BatchNorm`, `GroupNorm`, `Recurrent` (RNN, GRU, LSTM), `Conv1d`, `ConvTranspose2d`;
+  module buffers; `RMSprop`, `Adagrad`, `Lion`, `EMA`, `PlateauLR`; `save_checkpoint`.
+- Python bindings and a wheel build; tests against PyTorch.
+- Study of peak-memory scheduling (`research/scheduling`).
+
+### Changed
+- `jvp` uses forward mode; the former implementation is `jvp_by_double_vjp`.
+- State dicts are written to a temporary file and renamed.
+
+## 1.1.0
 
 ### Fixed (audit findings, see docs/audit.md)
 - Shape products that overflow `int64` or the address space are rejected (A1).

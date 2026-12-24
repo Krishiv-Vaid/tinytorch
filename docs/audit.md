@@ -23,6 +23,11 @@ Every finding was reproduced before it was fixed.
 | B13 | medium (reproducibility) | Backward from several roots ran nodes in the order of their addresses, and leaf hooks likewise. Double backward therefore ran, and could round, differently each time. | 14 of 14 captured double-backward graphs changed from run to run |
 | B14 | low | `conv_transpose2d` rejected output padding of a stride or more, which is valid with dilation. | found by comparison with PyTorch |
 
+Two problems came from the 1.2 work itself and were found by running it more widely.
+The new elementwise fusion code did not compile with `-Werror` on arm64 (unused function;
+CI showed it). Tests used fixed paths in the temporary directory, so two suites running at the
+same time damaged each other's files; paths are now unique per process.
+
 B1 to B11 have tests in `tests/test_audit2.cpp` and `tests/test_threads.cpp`, B13 in
 `tests/test_compile.cpp`, B14 in `tests/op_table.h` and `python/tests`. For B12, the
 tables in the README are now generated from the files (`tools/readme_tables.py`)

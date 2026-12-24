@@ -24,5 +24,7 @@ have not been fuzzed continuously or audited by a third party.
 - **Prompts.** `nn::Engine` validates token ids and sizes, but has no
   authentication, rate limits or tenant isolation. With the prefix cache on, timing
   reveals whether a prefix was seen before.
+- **Files changed while in use.** Safetensors weights are memory-mapped. If another
+  process truncates the file during loading, the kernel ends this one with SIGBUS.
 - **Threads.** Tensors, the engine and the global random generator are not
   synchronised.

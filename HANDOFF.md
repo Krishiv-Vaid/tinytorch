@@ -1,36 +1,39 @@
 # Handoff
 
-State at the end of the session that produced commits `08a91be` to the current HEAD
-on branch `develop` (based on `main` at `2c16081`).
-
-## Done
-Everything marked done in [ROADMAP.md](ROADMAP.md): audit fixes A1 to A11,
-higher-order autograd and functional API, indexing ops, vectorised kernels, tiled
-attention, transformers with pretrained loading (verified against PyTorch),
-tokenizer, safetensors, int8 inference, benchmarks with recorded environments,
-and the first kernel-autotuning study (results in `research/kernel_autotuning/`).
+State of version 1.2. What exists and how it was checked is in
+[ROADMAP.md](ROADMAP.md); defects found and fixed are in [docs/audit.md](docs/audit.md).
 
 ## How to verify
+
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j && ctest --test-dir build
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTT_WERROR=ON && cmake --build build -j && ctest --test-dir build
 cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DTT_SANITIZE=address,undefined -DTT_BUILD_BENCHMARKS=OFF && cmake --build build-asan -j && ctest --test-dir build-asan
-# PyTorch comparison (needs torch, transformers, safetensors, tokenizers and a HF model directory):
+cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=Release -DTT_SANITIZE=thread -DTT_OPENMP=OFF -DTT_BUILD_BENCHMARKS=OFF && cmake --build build-tsan -j && ctest --test-dir build-tsan
+# Against PyTorch: op by op, then on real checkpoints (a Hugging Face model directory)
+pip install . pytest torch transformers safetensors tokenizers && python -m pytest python/tests
 python3 tools/make_reference.py MODEL_DIR && ./build/tests/reference_check MODEL_DIR
-# Research study (about 3 minutes):
-research/kernel_autotuning/run.sh build
+# Benchmarks and the tables made from them
+./build/bench/bench_compile --threads 4 > bench/results/compile_4t.md
+./build/bench/bench_serving MODEL_DIR --threads 4 --reps 5 > bench/results/serving_gpt2_4t.md
+python3 tools/readme_tables.py --check
+# Studies
+research/scheduling/run.sh build research/scheduling/results.csv && python3 research/scheduling/analyze.py research/scheduling/results.csv
 ```
-Last results: 115 test cases / 22,123 assertions pass; CTest 2/2 for GCC
-Release, ASan+UBSan, Clang -Werror and GCC -Werror without OpenMP;
-`reference_check` passes for GPT-2, SmolLM2-135M and stories15M.
+
+## Not verified
+
+- See the Actions tab for the CI jobs added in 1.2 (TSan, Python).
+- arm64 was only run on CI machines and under emulation, never benchmarked.
+- MNIST, the character-level model, the GEMM comparison and the kernel microbenchmarks
+  were not rerun for 1.2; their numbers are from 1.1.
 
 ## Known issues
-- Benchmark timings on the development VM drift by up to 30% between periods;
-  interleave comparisons (as the research harness does) before trusting small differences.
-- AVX2 GELU is about 3x slower than AVX-512 GELU (part of its loop is not vectorised).
-- Int8 prefill is slower than float32 prefill (per-call dequantisation).
 
-## Next steps
-See "Next steps, in order" in ROADMAP.md. The first concrete tasks:
-1. ThreadSanitizer CI job (OpenMP needs `OMP_NUM_THREADS` and a TSan-instrumented libgomp, or a build without OpenMP).
-2. Cache dequantised int8 blocks across prefill calls, or a fused int8 GEMM micro-kernel.
-3. BatchNorm, GroupNorm, LSTM, Conv1d with gradchecks; Lion and RMSProp.
+- Timings on the development VM drift; interleave comparisons.
+- Compiled transformer gradients are no faster than eager ones and use more memory.
+- The serving engine is slower than one padded batch when all requests arrive
+  together and share nothing.
+- Fusion can raise the peak memory of reverse-over-reverse programs; use
+  `ScheduleKind::MinPeak` for those.
+
+Next steps are listed, in order, in ROADMAP.md.
