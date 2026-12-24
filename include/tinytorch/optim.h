@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,6 +27,12 @@ public:
     const std::vector<Tensor>& params() const { return params_; }
     int64_t steps() const { return steps_; }
 
+    // Per-parameter settings: `group` uses lr() * lr_scale and, if given, its own
+    // weight decay. Being a factor, lr_scale composes with every schedule. Parameters
+    // not mentioned keep the optimizer's settings. This is configuration, like the
+    // options: checkpoints do not contain it.
+    void configure(const std::vector<Tensor>& group, double lr_scale, std::optional<double> weight_decay = std::nullopt);
+
     // Everything besides the parameters that the next step() depends on: state
     // tensors, the step count and the learning rate. Names carry the parameter's index.
     std::vector<std::pair<std::string, Tensor>> state() const;
@@ -34,9 +41,15 @@ public:
 protected:
     // Per-parameter state slots of the concrete optimizer (undefined until first used).
     virtual std::vector<std::pair<std::string, std::vector<Tensor>*>> slots() { return {}; }
+    float lr_for(size_t k, double lr) const { return float(lr * lr_scale_[k]); }
+    float decay_for(size_t k, double otherwise) const { return float(decay_[k].value_or(otherwise)); }
     std::vector<Tensor> params_;
     double lr_;
     int64_t steps_ = 0;
+
+private:
+    std::vector<double> lr_scale_;
+    std::vector<std::optional<double>> decay_;
 };
 
 struct SGDOptions {
@@ -155,6 +168,10 @@ private:
     std::vector<Tensor> params_, avg_;
     double decay_;
 };
+
+// The usual split for transformers: biases, norm gains and other parameters with fewer
+// than two dimensions, which are commonly exempt from weight decay.
+std::vector<Tensor> no_decay_parameters(const nn::Module& model);
 
 // Scales all gradients so their global L2 norm is at most max_norm; returns
 // the norm before clipping.

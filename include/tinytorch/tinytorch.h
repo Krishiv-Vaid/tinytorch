@@ -5,6 +5,7 @@
 #include "tinytorch/allocator.h"
 #include "tinytorch/autograd.h"
 #include "tinytorch/compile.h"
+#include "tinytorch/distributed.h"
 #include "tinytorch/dtype.h"
 #include "tinytorch/engine.h"
 #include "tinytorch/error.h"

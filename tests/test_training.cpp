@@ -129,3 +129,46 @@ TEST_CASE("EMA and PlateauLR") {
     for (double m : {3.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0}) s.step(m);
     CHECK(opt.lr() == 0.5);
 }
+
+TEST_CASE("parameter groups equal separate optimizers, for every optimizer") {
+    // One optimizer with a configured group must behave like two optimizers.
+    using Make = std::function<std::shared_ptr<Optimizer>(std::vector<Tensor>, double, double)>;
+    const std::vector<Make> makers{
+        [](auto p, double lr, double wd) { return std::make_shared<SGD>(p, SGDOptions{.lr = lr, .momentum = 0.9, .weight_decay = wd}); },
+        [](auto p, double lr, double wd) { return std::make_shared<SGD>(p, SGDOptions{.lr = lr, .weight_decay = wd}); },
+        [](auto p, double lr, double wd) { return std::make_shared<Adam>(p, AdamOptions{.lr = lr, .weight_decay = wd}); },
+        [](auto p, double lr, double wd) { return std::make_shared<AdamW>(p, AdamOptions{.lr = lr, .weight_decay = wd}); },
+        [](auto p, double lr, double wd) { return std::make_shared<RMSprop>(p, RMSpropOptions{.lr = lr, .weight_decay = wd}); },
+        [](auto p, double lr, double wd) { return std::make_shared<Adagrad>(p, AdagradOptions{.lr = lr, .lr_decay = 0.1, .weight_decay = wd}); },
+        [](auto p, double lr, double wd) { return std::make_shared<Lion>(p, LionOptions{.lr = lr, .weight_decay = wd}); },
+    };
+    const Tensor x = Tensor::randn({8, 5}), y = Tensor::randn({8, 2});
+    for (size_t k = 0; k < makers.size(); ++k) {
+        CAPTURE(k);
+        manual_seed(4);
+        Linear a(5, 2);
+        manual_seed(4);
+        Linear b(5, 2);
+        const auto pa = a.parameters(), pb = b.parameters();
+        REQUIRE(pa.size() == 2);
+        const auto group = no_decay_parameters(a);
+        REQUIRE(group.size() == 1);
+        CHECK(group[0].dim() == 1);
+        const auto one = makers[k](pa, 0.5, 0.25);
+        one->configure(group, 0.5, 0.0);
+        const size_t bias = pa[1].dim() == 1 ? 1 : 0;
+        const auto weights = makers[k]({pb[1 - bias]}, 0.5, 0.25), biases = makers[k]({pb[bias]}, 0.25, 0.0);
+        StepLR schedule(*one, 2, 0.5), s1(*weights, 2, 0.5), s2(*biases, 2, 0.5);
+        for (int i = 0; i < 5; ++i) {
+            a.zero_grad();
+            b.zero_grad();
+            mse_loss(a(x), y).backward();
+            mse_loss(b(x), y).backward();
+            one->step(), weights->step(), biases->step();
+            schedule.step(), s1.step(), s2.step();
+        }
+        for (size_t i = 0; i < 2; ++i) CHECK(pa[i].to_vector() == pb[i].to_vector());
+        CHECK_THROWS_AS(one->configure({pb[0]}, 1.0), tt::Error);
+        CHECK_THROWS_AS(one->configure(group, -1.0), tt::Error);
+    }
+}

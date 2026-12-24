@@ -6,6 +6,7 @@ add_executable(tinytorch_tests
   test_audit2.cpp
   test_autograd.cpp
   test_compile.cpp
+  test_distributed.cpp
   test_engine.cpp
   test_forward.cpp
   test_gemm.cpp
@@ -32,6 +33,13 @@ add_test(NAME tinytorch_tests_thread_limit COMMAND tinytorch_tests)
 set_tests_properties(tinytorch_tests_thread_limit PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4;OMP_THREAD_LIMIT=2")
 # Each run uses every core; running them side by side only makes OpenMP teams spin.
 set_tests_properties(tinytorch_tests tinytorch_tests_generic_gemm tinytorch_tests_thread_limit PROPERTIES PROCESSORS 4)
+
+# Data parallelism over real processes; forks before any tensor work, so it has its own program.
+if(UNIX)
+  add_executable(distributed_check distributed_check.cpp)
+  target_link_libraries(distributed_check PRIVATE tinytorch)
+  add_test(NAME distributed_check COMMAND distributed_check)
+endif()
 
 # Comparison with PyTorch on pretrained weights; needs files made by tools/make_reference.py.
 add_executable(reference_check reference_check.cpp)

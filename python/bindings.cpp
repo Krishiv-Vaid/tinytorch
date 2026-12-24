@@ -316,6 +316,7 @@ PYBIND11_MODULE(_core, m) {
     py::class_<optim::Optimizer>(o, "Optimizer")
         .def("step", &optim::Optimizer::step)
         .def("zero_grad", &optim::Optimizer::zero_grad)
+        .def("configure", &optim::Optimizer::configure, "params"_a, "lr_scale"_a = 1.0, "weight_decay"_a = py::none())
         .def_property("lr", &optim::Optimizer::lr, &optim::Optimizer::set_lr);
     using Ps = std::vector<Tensor>;
     py::class_<optim::SGD, optim::Optimizer>(o, "SGD").def(py::init([](Ps p, double lr, double mu, double wd, bool nesterov) {
@@ -344,6 +345,7 @@ PYBIND11_MODULE(_core, m) {
     py::class_<optim::Lion, optim::Optimizer>(o, "Lion").def(py::init([](Ps p, double lr, double b1, double b2, double wd) {
         return std::make_unique<optim::Lion>(std::move(p), optim::LionOptions{lr, b1, b2, wd});
     }), "params"_a, "lr"_a = 1e-4, "beta1"_a = 0.9, "beta2"_a = 0.99, "weight_decay"_a = 0.0);
+    o.def("no_decay_parameters", &optim::no_decay_parameters);
     o.def("clip_grad_norm", &optim::clip_grad_norm);
     o.def("save_checkpoint", &optim::save_checkpoint);
     o.def("load_checkpoint", &optim::load_checkpoint);

@@ -40,6 +40,26 @@ Optimizer::Optimizer(std::vector<Tensor> params, double lr) : params_(std::move(
         for (auto* q = params_.data(); q != &p; ++q)
             TT_CHECK(!q->is_same(p), "the same parameter was passed to the optimizer twice");
     }
+    lr_scale_.assign(params_.size(), 1.0);
+    decay_.resize(params_.size());
+}
+
+void Optimizer::configure(const std::vector<Tensor>& group, double lr_scale, std::optional<double> weight_decay) {
+    TT_CHECK(std::isfinite(lr_scale) && lr_scale >= 0 && (!weight_decay || *weight_decay >= 0), "configure: settings must not be negative");
+    std::vector<size_t> index;  // resolved first, so that an error changes nothing
+    for (auto& p : group) {
+        const auto it = std::find_if(params_.begin(), params_.end(), [&](const Tensor& q) { return q.is_same(p); });
+        TT_CHECK(it != params_.end(), "configure: a parameter does not belong to this optimizer");
+        index.push_back(size_t(it - params_.begin()));
+    }
+    for (size_t k : index) lr_scale_[k] = lr_scale, decay_[k] = weight_decay;
+}
+
+std::vector<Tensor> no_decay_parameters(const nn::Module& model) {
+    std::vector<Tensor> out;
+    for (auto& p : model.parameters())
+        if (p.dim() < 2) out.push_back(p);
+    return out;
 }
 
 void Optimizer::zero_grad() {
@@ -152,11 +172,12 @@ SGD::SGD(std::vector<Tensor> params, SGDOptions opt) : Optimizer(std::move(param
 void SGD::step() {
     NoGradGuard ng;
     ++steps_;
-    const float lr = float(lr_), mu = float(opt_.momentum), damp = float(opt_.dampening), wd = float(opt_.weight_decay);
+    const float mu = float(opt_.momentum), damp = float(opt_.dampening);
     for (size_t k = 0; k < params_.size(); ++k) {
         Tensor& p = params_[k];
         const Tensor g = dense_grad(p);
         if (!g.defined()) continue;
+        const float lr = lr_for(k, lr_), wd = decay_for(k, opt_.weight_decay);
         float* w = p.data();
         const float* gp = g.data();
         if (mu == 0.0f) {
@@ -194,13 +215,14 @@ void Adam::step() {
     const double b1 = opt_.beta1, b2 = opt_.beta2;
     const float bc1 = float(1.0 - std::pow(b1, double(steps_)));
     const float bc2 = float(1.0 - std::pow(b2, double(steps_)));
-    const float lr = float(lr_), eps = float(opt_.eps), wd = float(opt_.weight_decay);
+    const float eps = float(opt_.eps);
     const float fb1 = float(b1), fb2 = float(b2);
-    const float step_size = lr / bc1, inv_sqrt_bc2 = 1.0f / std::sqrt(bc2);
+    const float inv_sqrt_bc2 = 1.0f / std::sqrt(bc2);
     for (size_t k = 0; k < params_.size(); ++k) {
         Tensor& p = params_[k];
         const Tensor g = dense_grad(p);
         if (!g.defined()) continue;
+        const float lr = lr_for(k, lr_), wd = decay_for(k, opt_.weight_decay), step_size = lr / bc1;
         if (!m_[k].defined()) {
             m_[k] = state_like(p);
             v_[k] = state_like(p);
@@ -236,11 +258,12 @@ RMSprop::RMSprop(std::vector<Tensor> params, RMSpropOptions opt) : Optimizer(std
 void RMSprop::step() {
     NoGradGuard ng;
     ++steps_;
-    const float lr = float(lr_), a = float(opt_.alpha), eps = float(opt_.eps), wd = float(opt_.weight_decay), mu = float(opt_.momentum);
+    const float a = float(opt_.alpha), eps = float(opt_.eps), mu = float(opt_.momentum);
     for (size_t k = 0; k < params_.size(); ++k) {
         Tensor& p = params_[k];
         const Tensor g = dense_grad(p);
         if (!g.defined()) continue;
+        const float lr = lr_for(k, lr_), wd = decay_for(k, opt_.weight_decay);
         if (!sq_[k].defined()) sq_[k] = state_like(p);
         if (opt_.centered && !avg_[k].defined()) avg_[k] = state_like(p);
         if (mu > 0 && !velocity_[k].defined()) velocity_[k] = state_like(p);
@@ -266,11 +289,13 @@ Adagrad::Adagrad(std::vector<Tensor> params, AdagradOptions opt) : Optimizer(std
 void Adagrad::step() {
     NoGradGuard ng;
     ++steps_;
-    const float lr = float(lr_ / (1.0 + double(steps_ - 1) * opt_.lr_decay)), eps = float(opt_.eps), wd = float(opt_.weight_decay);
+    const double decayed_lr = lr_ / (1.0 + double(steps_ - 1) * opt_.lr_decay);
+    const float eps = float(opt_.eps);
     for (size_t k = 0; k < params_.size(); ++k) {
         Tensor& p = params_[k];
         const Tensor g = dense_grad(p);
         if (!g.defined()) continue;
+        const float lr = lr_for(k, decayed_lr), wd = decay_for(k, opt_.weight_decay);
         if (!sum_[k].defined()) sum_[k] = state_like(p).fill_(float(opt_.initial_accumulator));
         float *w = p.data(), *s = sum_[k].data();
         const float* gp = g.data();
@@ -287,11 +312,12 @@ Lion::Lion(std::vector<Tensor> params, LionOptions opt) : Optimizer(std::move(pa
 void Lion::step() {
     NoGradGuard ng;
     ++steps_;
-    const float lr = float(lr_), b1 = float(opt_.beta1), b2 = float(opt_.beta2), wd = float(opt_.weight_decay);
+    const float b1 = float(opt_.beta1), b2 = float(opt_.beta2);
     for (size_t k = 0; k < params_.size(); ++k) {
         Tensor& p = params_[k];
         const Tensor g = dense_grad(p);
         if (!g.defined()) continue;
+        const float lr = lr_for(k, lr_), wd = decay_for(k, opt_.weight_decay);
         if (!m_[k].defined()) m_[k] = state_like(p);
         float *w = p.data(), *m = m_[k].data();
         const float* gp = g.data();

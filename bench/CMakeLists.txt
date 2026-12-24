@@ -9,7 +9,7 @@ string(STRIP "${_flags}" _flags)
 
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/bench_config.h
   "#pragma once\n#define TT_GIT_COMMIT \"${TT_GIT_COMMIT}\"\n#define TT_BENCH_FLAGS \"${_flags} (${CMAKE_BUILD_TYPE})\"\n")
-foreach(b bench_gemm bench_alloc bench_attention bench_ops bench_inference bench_compile bench_serving)
+foreach(b bench_gemm bench_alloc bench_attention bench_ops bench_inference bench_compile bench_distributed bench_serving)
   add_executable(${b} ${b}.cpp)
   target_link_libraries(${b} PRIVATE tinytorch)
   target_include_directories(${b} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})

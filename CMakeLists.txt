@@ -24,6 +24,7 @@ add_library(tinytorch
   src/allocator.cpp
   src/autograd.cpp
   src/compile.cpp
+  src/distributed.cpp
   src/dtype.cpp
   src/engine.cpp
   src/fused.cpp
