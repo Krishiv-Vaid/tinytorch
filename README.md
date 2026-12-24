@@ -63,8 +63,8 @@ std::cout << tok.decode(out[0]);
 | I/O | safetensors (memory-mapped, validated, atomic writes), byte-level BPE tokenizer (train/load/save), half/bfloat16 conversion |
 | Memory | caching allocator (default), arenas with safe escape, allocation statistics |
 
-What is *not* there (GPU backends, distributed training, half-precision tensors,
-int4, an HTTP server and others) is listed in
+What is *not* there (GPU backends, training across several machines, tensor and
+pipeline parallelism, half-precision tensors, int4, an HTTP server and others) is listed in
 [ROADMAP.md](ROADMAP.md) together with the reasons.
 
 ## Build
