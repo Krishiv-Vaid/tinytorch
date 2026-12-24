@@ -1,0 +1,22 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.13"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "tinytorch-cpp"
+version = "1.2.0"
+description = "Python bindings of TinyTorch, a deep learning framework in C++20"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+
+[tool.scikit-build]
+wheel.packages = ["python/tinytorch"]
+cmake.build-type = "Release"
+
+[tool.scikit-build.cmake.define]
+TT_BUILD_PYTHON = "ON"
+TT_BUILD_TESTS = "OFF"
+TT_BUILD_BENCHMARKS = "OFF"
+TT_BUILD_EXAMPLES = "OFF"
+TT_BUILD_RESEARCH = "OFF"

@@ -1,0 +1,10 @@
+find_package(pybind11 CONFIG REQUIRED)
+pybind11_add_module(_core bindings.cpp)
+target_link_libraries(_core PRIVATE tinytorch)
+if(SKBUILD)
+  install(TARGETS _core DESTINATION tinytorch)
+else()
+  # Importable from the build tree: PYTHONPATH=build/python
+  set_target_properties(_core PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/tinytorch)
+  configure_file(tinytorch/__init__.py ${CMAKE_CURRENT_BINARY_DIR}/tinytorch/__init__.py COPYONLY)
+endif()

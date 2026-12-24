@@ -275,7 +275,12 @@ TensorT<T> conv_transpose2d(const TensorT<T>& x, const TensorT<T>& w, const Tens
         xs[size_t(2 + d)] = (x.size(2 + d) - 1) * o.stride[d] - 2 * o.padding[d] + o.dilation[d] * (w.size(2 + d) - 1) + output_padding[d] + 1;
         TT_CHECK(xs[size_t(2 + d)] > 0, "conv_transpose2d: output would be empty");
     }
-    const TensorT<T> y = conv2d_input_grad(x, w, xs, o);
+    // The adjoint wants an input as large as conv2d would produce from xs. Output
+    // padding of a whole stride or more makes that larger than x; the extra
+    // positions hold zeros and contribute nothing.
+    std::array<int64_t, 2> extra{output_padding[0] / o.stride[0], output_padding[1] / o.stride[1]};
+    const TensorT<T> in = extra[0] || extra[1] ? pad(x, {{0, 0}, {0, 0}, {0, extra[0]}, {0, extra[1]}}) : x;
+    const TensorT<T> y = conv2d_input_grad(in, w, xs, o);
     return bias.defined() ? add(y, bias.reshape({xs[1], 1, 1})) : y;
 }
 

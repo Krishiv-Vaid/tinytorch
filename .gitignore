@@ -70,3 +70,9 @@ Testing/
 # Build trees
 build*/
 build*.err
+
+# Python
+__pycache__/
+.pytest_cache/
+*.egg-info/
+dist/

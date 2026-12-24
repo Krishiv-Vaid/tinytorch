@@ -61,6 +61,16 @@ struct CompileStats {
 template <class T>
 using MultiFn = std::function<std::vector<TensorT<T>>(const std::vector<TensorT<T>>&)>;
 
+struct ProfileEntry {
+    std::string name;          // op, with its expression if fused
+    Shape shape;               // of the first output
+    double microseconds = 0;   // median over the repeats
+    int64_t live_bytes = 0;    // intermediate memory in use while it runs (model of schedule.h)
+};
+// A trace for chrome://tracing or ui.perfetto.dev: ops laid end to end, and a
+// counter track with the live memory.
+std::string chrome_trace(const std::vector<ProfileEntry>& profile);
+
 template <class T>
 class Compiled {
 public:
@@ -72,6 +82,8 @@ public:
     const CompileStats& stats() const;
     std::string ir() const;   // one line per instruction
     std::string dot() const;  // Graphviz
+    // Runs the program `repeats` times and times every instruction.
+    std::vector<ProfileEntry> profile(const std::vector<TensorT<T>>& inputs, int repeats = 5) const;
     // The program as a scheduling problem over its real buffers.
     const ScheduleProblem& memory_problem() const;
 

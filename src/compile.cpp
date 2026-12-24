@@ -3,6 +3,8 @@
 #include "tinytorch/compile.h"
 
 #include <algorithm>
+#include <chrono>
+#include <iomanip>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -395,7 +397,8 @@ struct Optimizer {
 
 template <class T>
 std::vector<TensorT<T>> execute(typename Compiled<T>::Program& p, const std::vector<TensorT<T>>& inputs,
-                                const std::function<void(size_t, const std::vector<TensorT<T>>&, const std::vector<TensorT<T>>&)>& observe = nullptr) {
+                                const std::function<void(size_t, const std::vector<TensorT<T>>&, const std::vector<TensorT<T>>&)>& observe = nullptr,
+                                std::vector<double>* seconds = nullptr) {
     TT_CHECK(inputs.size() == p.inputs.size(), "compiled function takes ", p.inputs.size(), " inputs, got ", inputs.size());
     std::vector<TensorT<T>> at(p.values.size());
     for (size_t i = 0; i < p.inputs.size(); ++i) {
@@ -420,6 +423,7 @@ std::vector<TensorT<T>> execute(typename Compiled<T>::Program& p, const std::vec
             for (auto& [offset, bytes] : ins.slots)
                 if (offset >= 0) slots.push_back({base + offset, size_t(bytes), false});
         std::vector<TensorT<T>> out;
+        const auto start = seconds ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
         {
             detail::StorageSlots place(slots, p.arena);
             out = ins.op.fn(in);
@@ -434,6 +438,7 @@ std::vector<TensorT<T>> execute(typename Compiled<T>::Program& p, const std::vec
             for (auto& s : slots) misplaced = misplaced || (where == s.data && where != mine);
             if (misplaced) out[k] = out[k].clone();
         }
+        if (seconds) seconds->push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
         if (observe) observe(c, in, out);
         for (size_t k = 0; k < out.size(); ++k) at[size_t(ins.op.out[k])] = out[k];
         for (int v : ins.free_after) at[size_t(v)] = TensorT<T>();
@@ -744,6 +749,40 @@ template <class T>
 const ScheduleProblem& Compiled<T>::memory_problem() const { return p_->problem; }
 
 template <class T>
+std::vector<ProfileEntry> Compiled<T>::profile(const std::vector<TensorT<T>>& inputs, int repeats) const {
+    TT_CHECK(p_, "profiling an empty Compiled");
+    TT_CHECK(repeats > 0, "profile: repeats must be positive");
+    std::lock_guard<std::mutex> lock(p_->mu);
+    std::vector<std::vector<double>> runs(size_t(repeats) + 1);  // the first one warms caches up and is dropped
+    for (auto& r : runs) execute<T>(*p_, inputs, nullptr, &r);
+    const ScheduleProblem& mem = p_->problem;
+    std::vector<int> last(mem.buffer_bytes.size(), -1);
+    for (size_t c = 0; c < mem.ops.size(); ++c) {
+        for (int b : mem.ops[c].writes) last[size_t(b)] = int(c);
+        for (int b : mem.ops[c].reads) last[size_t(b)] = int(c);
+    }
+    std::vector<ProfileEntry> out;
+    int64_t live = 0;
+    for (size_t c = 0; c < p_->code.size(); ++c) {
+        const auto& op = p_->code[c].op;
+        std::vector<double> t;
+        for (size_t r = 1; r < runs.size(); ++r) t.push_back(runs[r][c]);
+        std::nth_element(t.begin(), t.begin() + std::ptrdiff_t(t.size() / 2), t.end());
+        for (int b : mem.ops[c].writes) live += mem.buffer_bytes[size_t(b)];
+        std::string name = op.desc.name;
+        if (name == "fused") name += "{" + op.desc.key + "}";
+        out.push_back({std::move(name), p_->values[size_t(op.out[0])].shape, t[t.size() / 2] * 1e6, live});
+        std::vector<int> touched = mem.ops[c].writes;
+        touched.insert(touched.end(), mem.ops[c].reads.begin(), mem.ops[c].reads.end());
+        std::sort(touched.begin(), touched.end());
+        touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+        for (int b : touched)
+            if (last[size_t(b)] == int(c) && !mem.keep[size_t(b)]) live -= mem.buffer_bytes[size_t(b)];
+    }
+    return out;
+}
+
+template <class T>
 std::string Compiled<T>::ir() const {
     std::ostringstream os;
     auto name = [&](int v) {
@@ -787,6 +826,29 @@ std::string Compiled<T>::dot() const {
         for (int v : op.out) producer[size_t(v)] = int(c);
     }
     os << "}\n";
+    return os.str();
+}
+
+std::string chrome_trace(const std::vector<ProfileEntry>& profile) {
+    auto quoted = [](const std::string& s) {
+        std::string q = "\"";
+        for (char ch : s) {
+            if (ch == '"' || ch == '\\') q += '\\';
+            q += static_cast<unsigned char>(ch) < 0x20 ? ' ' : ch;
+        }
+        return q + "\"";
+    };
+    std::ostringstream os;
+    os << std::fixed << std::setprecision(3) << "{\"traceEvents\":[";
+    double at = 0;
+    for (size_t i = 0; i < profile.size(); ++i) {
+        const auto& e = profile[i];
+        os << (i ? ",\n" : "\n") << "{\"name\":" << quoted(e.name) << ",\"ph\":\"X\",\"pid\":1,\"tid\":1,\"ts\":" << at << ",\"dur\":" << e.microseconds
+           << ",\"args\":{\"shape\":" << quoted(to_string(e.shape)) << "}},\n{\"name\":\"live memory\",\"ph\":\"C\",\"pid\":1,\"ts\":" << at
+           << ",\"args\":{\"bytes\":" << e.live_bytes << "}}";
+        at += e.microseconds;
+    }
+    os << "\n]}\n";
     return os.str();
 }
 

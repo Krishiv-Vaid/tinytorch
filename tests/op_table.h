@@ -86,6 +86,9 @@ inline std::vector<OpCase> op_table() {
         return conv2d(cut(x, 0, {1, 2, 5, 6}), cut(x, 60, {4, 1, 2, 3}), D(),
                       Conv2dOptions{.stride = {1, 2}, .padding = {1, 0}, .dilation = {2, 1}, .groups = 2});
     });
+    add_case("conv_transpose2d_wide_output_padding", 12 + 12, [](const D& x) {
+        return conv_transpose2d(cut(x, 0, {2, 1, 2, 3}), cut(x, 12, {1, 3, 2, 2}), D(), Conv2dOptions{.padding = {1, 0}, .dilation = {2, 3}}, {1, 2});
+    });
     add_case("conv_transpose2d", 12 + 27 + 3, [](const D& x) {
         return conv_transpose2d(cut(x, 0, {2, 1, 2, 3}), cut(x, 12, {1, 3, 3, 3}), cut(x, 39, {3}), Conv2dOptions{.stride = {2, 2}, .padding = {1, 1}}, {1, 1});
     });

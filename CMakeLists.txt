@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(TinyTorch VERSION 1.1.0 LANGUAGES CXX)
+project(TinyTorch VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,6 +16,7 @@ option(TT_BUILD_TESTS "Build the test suite" ON)
 option(TT_BUILD_BENCHMARKS "Build the benchmarks" ON)
 option(TT_BUILD_EXAMPLES "Build the examples" ON)
 option(TT_BUILD_RESEARCH "Build the programs of the studies in research/" ON)
+option(TT_BUILD_PYTHON "Build the Python module (needs pybind11)" OFF)
 option(TT_WERROR "Treat warnings as errors" OFF)
 set(TT_SANITIZE "" CACHE STRING "Sanitizers to enable, e.g. address,undefined")
 
@@ -65,6 +66,10 @@ else()
   endif()
 endif()
 
+if(TT_BUILD_PYTHON)
+  set_target_properties(tinytorch PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
+
 if(TT_NATIVE)
   target_compile_options(tinytorch PUBLIC -march=native)
 endif()
@@ -98,6 +103,13 @@ endif()
 
 if(TT_BUILD_RESEARCH)
   add_subdirectory(research)
+endif()
+
+if(TT_BUILD_PYTHON)
+  add_subdirectory(python)
+endif()
+if(SKBUILD)
+  return()  # a wheel holds the module only, not the C++ library
 endif()
 
 include(GNUInstallDirs)
