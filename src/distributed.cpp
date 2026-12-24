@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "parallel.h"
 #include "tinytorch/autograd.h"
 #include "tinytorch/error.h"
 
@@ -306,20 +307,31 @@ void DataParallel::sync_buffers() {
 
 void DataParallel::average_gradients(double weight) {
     TT_CHECK(weight >= 0, "average_gradients: the weight must not be negative");
+    if (group_.world() == 1) {
+        TT_CHECK(weight > 0, "average_gradients: the weights of all ranks are zero");
+        return;  // the mean of one value
+    }
     NoGradGuard ng;
     // One message: [weight, has_grad per parameter, gradients].
     size_t n = 1 + params_.size();
     for (auto& p : params_) n += size_t(p.numel());
-    flat_.assign(n, 0.0f);
+    flat_.resize(n);
     const float w = float(weight);
     flat_[0] = w;
     size_t at = 1 + params_.size();
     for (size_t k = 0; k < params_.size(); at += size_t(params_[k++].numel())) {
         const Tensor g = params_[k].grad();
-        if (!g.defined()) continue;
-        flat_[1 + k] = 1.0f;
+        flat_[1 + k] = g.defined() ? 1.0f : 0.0f;
+        float* out = flat_.data() + at;
+        if (!g.defined()) {
+            std::fill(out, out + params_[k].numel(), 0.0f);
+            continue;
+        }
         const Tensor c = g.contiguous();
-        for (int64_t i = 0; i < c.numel(); ++i) flat_[at + size_t(i)] = w * c.data()[i];
+        const float* in = c.data();
+        detail::parallel_for(0, c.numel(), 1 << 15, [&](int64_t b, int64_t e) {
+            for (int64_t i = b; i < e; ++i) out[i] = w * in[i];
+        });
     }
     group_.all_reduce(flat_);
     TT_CHECK(flat_[0] > 0, "average_gradients: the weights of all ranks are zero");
@@ -327,7 +339,12 @@ void DataParallel::average_gradients(double weight) {
     for (size_t k = 0; k < params_.size(); at += size_t(params_[k++].numel())) {
         if (flat_[1 + k] == 0.0f) continue;
         Tensor g = Tensor::empty(params_[k].shape());
-        for (int64_t i = 0; i < g.numel(); ++i) g.data()[i] = flat_[at + size_t(i)] / flat_[0];
+        const float* in = flat_.data() + at;
+        float* out = g.data();
+        const float total = flat_[0];
+        detail::parallel_for(0, g.numel(), 1 << 15, [&](int64_t b, int64_t e) {
+            for (int64_t i = b; i < e; ++i) out[i] = in[i] / total;
+        });
         params_[k].set_grad(g);
     }
 }

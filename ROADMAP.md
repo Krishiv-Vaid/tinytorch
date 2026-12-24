@@ -50,12 +50,13 @@ gaps listed · **not started** · **blocked** = needs something this machine lac
 | nn layers: BatchNorm, GroupNorm, RNN/LSTM/GRU, Conv1d, grouped and dilated Conv2d, ConvTranspose2d | done | match PyTorch |
 | nn layers: Conv3d, MoE, adaptive pooling, ALiBi | not started | |
 | Optimizers: SGD (momentum, Nesterov), Adam, AdamW, clipping, StepLR, warmup+cosine | done (from baseline) | |
-| Optimizers: RMSprop, Adagrad, Lion; EMA; plateau schedule | done | the first two match PyTorch, Lion a reference written from the paper |
+| Optimizers: RMSprop, Adagrad, Lion; EMA; plateau schedule; parameter groups | done | the first two match PyTorch, Lion a reference written from the paper |
 | Exact resume (model, optimizer, RNG) | done | bit-identical to an uninterrupted run in tests |
-| Optimizers: LAMB, Adafactor, L-BFGS, parameter groups | not started | |
+| Optimizers: LAMB, Adafactor, L-BFGS | not started | |
 | Graph compiler | done | capture, folding, CSE, fusion, in-place reuse, memory plan; fixed shapes, no code generation |
 | Peak-memory scheduling | done | exact search with certificates; 74 of 120 study graphs solved |
-| Distributed training | not started | process groups and data parallelism could be tested on one CPU machine; deferred in favour of verified depth elsewhere |
+| Data-parallel training | done | processes on one machine; equals full-batch training to rounding |
+| Multi-machine transport, tensor and pipeline parallelism | not started | |
 | Python bindings | partial | no custom modules, tokenizer or safetensors; `pip install .` checked in a clean environment on Linux only |
 | Profiler, Chrome trace export | partial | for compiled programs; eager ops are not profiled |
 | Benchmarks with statistics and environment record | done | median, min, max, p95, CSV output |
@@ -135,11 +136,11 @@ Measured results are in the README's Performance section, which is generated fro
 
 ## Next steps, in order
 
-1. Per-sample gradients through vmap-style batching rules, then parameter groups.
+1. Per-sample gradients through vmap-style batching rules.
 2. Break the symmetry of independent updates in the scheduler, which is where the
    exact search runs out of budget, and reschedule after fusion by default if the
    gain holds up.
-3. Data-parallel training over process groups, testable on one machine.
+3. Overlap gradient communication with the backward pass.
 4. Half-precision tensor storage and mixed-precision training with loss scaling.
 5. Fuse speculative decoding into the engine, with a draft that is much cheaper than
    its target; an int8 copy is not.

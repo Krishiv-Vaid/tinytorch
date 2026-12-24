@@ -26,5 +26,7 @@ have not been fuzzed continuously or audited by a third party.
   reveals whether a prefix was seen before.
 - **Files changed while in use.** Safetensors weights are memory-mapped. If another
   process truncates the file during loading, the kernel ends this one with SIGBUS.
+- **Process groups.** `ProcessGroup` trusts every process that can open its socket
+  directory. Keep it private to one user; `launch` creates it with mode 0700.
 - **Threads.** Tensors, the engine and the global random generator are not
   synchronised.

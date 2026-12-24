@@ -62,6 +62,7 @@ TABLES = {
     "decoding": decoding,
     "compile": lambda: copied("compile_4t.md", "| workload"),
     "serving": lambda: copied("serving_gpt2_4t.md", "| strategy"),
+    "distributed": lambda: copied("distributed_4cpu.md", "| processes"),
     "speculative": lambda: copied("serving_gpt2_4t.md", "| proposals"),
 }
 

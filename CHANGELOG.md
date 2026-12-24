@@ -24,6 +24,8 @@
   `generate_speculative`.
 - `BatchNorm`, `GroupNorm`, `Recurrent` (RNN, GRU, LSTM), `Conv1d`, `ConvTranspose2d`;
   module buffers; `RMSprop`, `Adagrad`, `Lion`, `EMA`, `PlateauLR`; `save_checkpoint`.
+- Data-parallel training over processes on one machine (`distributed.h`).
+- Parameter groups: `Optimizer::configure`, `no_decay_parameters`.
 - Python bindings and a wheel build; tests against PyTorch.
 - Study of peak-memory scheduling (`research/scheduling`).
 

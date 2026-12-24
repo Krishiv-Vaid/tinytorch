@@ -56,7 +56,8 @@ std::cout << tok.decode(out[0]);
 | Kernels | BLIS-style GEMM (AVX-512 14x32, AVX2 6x16, portable), vectorised exp/tanh/sigmoid/GELU/SiLU/softmax/norms, run-time CPU dispatch |
 | Attention | exact, tiled online-softmax attention (causal, key masks, grouped-query, KV cache); O(T) memory up to second derivatives ([docs/attention.md](docs/attention.md)) |
 | nn | Linear, Conv1d/2d (stride, dilation, groups), ConvTranspose2d, pooling, BatchNorm, GroupNorm, LayerNorm, RMSNorm, RNN/GRU/LSTM, Embedding, Dropout, RoPE, SwiGLU, transformer blocks, Sequential, state dicts |
-| Optimisation | SGD (momentum, Nesterov), Adam, AdamW, RMSprop, Adagrad, Lion, EMA, gradient clipping, step, warmup-cosine and plateau schedules, checkpoints that resume bit for bit |
+| Optimisation | SGD (momentum, Nesterov), Adam, AdamW, RMSprop, Adagrad, Lion, EMA, gradient clipping, step, warmup-cosine and plateau schedules, parameter groups, checkpoints that resume bit for bit |
+| Distributed | data parallelism over processes on one machine, ring all-reduce ([docs/distributed.md](docs/distributed.md)) |
 | Inference | KV cache, greedy/temperature/top-k/top-p/repetition penalty, batched prompts of different lengths, streaming, int8 weight-only quantisation; serving engine with continuous batching, chunked prefill, paged KV cache and prefix sharing; speculative decoding ([docs/serving.md](docs/serving.md)) |
 | Python | tensors, autograd, layers, optimizers, compiler, generation and serving; NumPy views ([docs/python.md](docs/python.md)) |
 | I/O | safetensors (memory-mapped, validated, atomic writes), byte-level BPE tokenizer (train/load/save), half/bfloat16 conversion |
@@ -197,6 +198,12 @@ fewer passes of the target, but is **not faster**: the draft costs too much rela
 
 Int8 weights speed up decoding of single sequences. They slow down most prefills and
 decoding in batches, where dequantisation outweighs the saved memory traffic.
+
+**Data-parallel training** of a small transformer at a fixed global batch, on 4 vCPUs
+(`distributed_4cpu.md`):
+
+<!-- table distributed -->
+<!-- end -->
 
 **Vectorised kernels** (one thread, 2^20 floats, median, vs one libm call per element;
 version 1.1): exp 11x, tanh 22x, GELU 32x, GELU backward 23x, SiLU 7x, softmax row 3x

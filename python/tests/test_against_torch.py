@@ -224,3 +224,25 @@ def test_lion():
         w = w - 0.01 * (np.sign(0.9 * m + 0.1 * g) + 0.1 * w)
         m = 0.99 * m + 0.01 * g
     close(a, w, 1e-4, 1e-5)
+
+
+@pytest.mark.parametrize("name", ["SGD", "Adam", "AdamW", "RMSprop", "Adagrad"])
+def test_parameter_groups(name):
+    rng = np.random.default_rng(3)
+    init = [rng.standard_normal((4, 3)).astype(np.float32), rng.standard_normal(3).astype(np.float32)]
+    a = [tt.tensor(v, requires_grad=True) for v in init]
+    b = [torch.tensor(v, requires_grad=True) for v in init]
+    ours = getattr(tt.optim, name)(a, lr=0.02, weight_decay=0.1)
+    ours.configure([a[1]], lr_scale=0.5, weight_decay=0.0)
+    theirs = getattr(torch.optim, name)(
+        [{"params": [b[0]]}, {"params": [b[1]], "lr": 0.01, "weight_decay": 0.0}], lr=0.02, weight_decay=0.1
+    )
+    for _ in range(6):
+        ours.zero_grad()
+        theirs.zero_grad()
+        ((a[0] * a[0]).sum() + (a[1] * a[1] * a[1]).sum()).backward()
+        ((b[0] * b[0]).sum() + (b[1] * b[1] * b[1]).sum()).backward()
+        ours.step()
+        theirs.step()
+    for x, y in zip(a, b):
+        np.testing.assert_allclose(x.numpy(), y.detach().numpy(), rtol=2e-5, atol=1e-6)
