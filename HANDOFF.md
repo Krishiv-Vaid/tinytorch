@@ -22,7 +22,6 @@ research/scheduling/run.sh build research/scheduling/results.csv && python3 rese
 
 ## Not verified
 
-- See the Actions tab for the CI jobs added in 1.2 (TSan, Python).
 - arm64 was only run on CI machines and under emulation, never benchmarked.
 - MNIST, the character-level model, the GEMM comparison and the kernel microbenchmarks
   were not rerun for 1.2; their numbers are from 1.1.
