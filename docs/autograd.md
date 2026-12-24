@@ -15,7 +15,8 @@ backward throws instead of using the changed data.
 
 1. Walk the graph from the roots and count, for every node, how many edges point at it.
 2. Topologically order the nodes (Kahn's algorithm), so a node runs only after
-   every consumer has added its contribution to the node's gradient.
+   every consumer has added its contribution to the node's gradient. Ties are broken
+   by the order the graph was walked, so repeated runs execute, and round, the same way.
 3. Run the nodes in that order. Gradients arriving at the same node or leaf are summed.
 
 `tt::grad(outputs, inputs, grad_outputs, {create_graph, retain_graph, allow_unused})`
@@ -34,10 +35,13 @@ its result from recorded ops when grad mode is on. Built-in ops do this in one o
   formula written in tensor ops (e.g. `d/dx tanh = 1 - tanh^2` as `rsub(square(y), 1)`).
 - **Linear ops** (matmul, views, gather/scatter, cumsum, sum) have backward passes
   that are themselves recorded ops.
-- **Fused ops** (layer norm, RMSNorm, conv2d, attention) rebuild their forward
+- **Fused normalisations** (layer norm, RMSNorm) rebuild their forward
   from primitives inside the backward closure and differentiate that
   (`vjp_by_composition`). This is slower than the fused kernel but obviously
   correct, and it is used only when second derivatives are requested.
+- **Closed families.** The adjoints of conv2d in its input and in its weight are ops
+  of their own, and the derivatives of those three are again among the three.
+  Attention has dedicated second-order kernels (docs/attention.md).
 
 A custom op registered with `set_history(out, name, inputs, fn)` is assumed
 not to support this. `create_graph` throws when it reaches such a node,
@@ -48,14 +52,32 @@ rather than silently treating its derivative as constant. Pass
 the function `(x, u) -> grad(f(x), x, u, create_graph)`. The test suite runs it for
 every op that `gradcheck` covers (inputs up to 200 elements).
 
+## Forward mode
+
+Inside a `ForwardAD` scope, a tensor can carry a tangent (`make_dual`,
+`tangent_of`). Each op computes the tangent of its output next to the output, so
+`jvp` needs one pass, records no graph and keeps one tangent per live value.
+Tangents are tagged with their scope; one from an earlier scope is ignored. Scopes
+do not nest: forward over forward is not supported and throws.
+
+Forward and reverse compose. Under forward over reverse, backward closures run on
+tensors with tangents, and the tangent of the gradient is a Hessian-vector product.
+With `ForwardAD(true)` the tangents themselves are recorded, which allows reverse
+over forward.
+
+The rules are checked for every op against finite differences and against
+`jvp_by_double_vjp`, which uses only reverse mode.
+
 ## Functional transforms (`tinytorch/autograd.h`)
 
 | function | computes | cost |
 |---|---|---|
 | `vjp(f, x, v)` | v^T J | one backward |
-| `jvp(f, x, v)` | J v | two backwards (the derivative of u -> u^T J with respect to u) |
-| `hvp(f, x, v)` | H v for scalar f | two backwards, no Hessian formed |
+| `jvp(f, x, v)` | J v | one forward pass with tangents, no graph |
+| `jvp_by_double_vjp(f, x, v)` | J v | two backwards (the derivative of u -> u^T J with respect to u) |
+| `hvp(f, x, v, mode)` | H v for scalar f | forward over reverse (default), or two backwards; no Hessian formed |
 | `jacobian(f, x)` | J, shape f(x).shape + x.shape | one backward per output element |
+| `jacobian_forward(f, x)` | J | one forward pass per input element |
 | `hessian(f, x)` | H, shape x.shape + x.shape | one backward per input element |
 
 ## Memory: checkpointing

@@ -1,4 +1,38 @@
-# Repository audit (baseline `2c16081`)
+# Repository audits
+
+Two audits so far. The first covers commit `2c16081`, the second `9aee465`.
+
+# Second audit (baseline `9aee465`)
+
+Every finding was reproduced before it was fixed.
+
+| # | severity | finding | evidence at baseline |
+|---|---|---|---|
+| B1 | high (false assurance) | `reference_check` without arguments reported success. | exit code 0, nothing checked |
+| B2 | high (false assurance) | `gradcheck` accepted NaN and infinite gradients, because comparisons with NaN are false. | a NaN gradient passed |
+| B3 | medium (false assurance) | `gradcheck` passed when it had compared nothing. | function of an empty input |
+| B4 | medium (memory safety) | Range checks in `slice` and `narrow` could overflow. | sizes near 2^63 |
+| B5 | medium | The same in `expand`, `pad` and `arange`, including conversion of NaN to an integer. | undefined behaviour |
+| B6 | medium (numerical) | The derivative of `gelu` was NaN for large inputs under `create_graph`. | NaN |
+| B7 | low (numerical) | Some ops treated NaN differently depending on the operand order. | asymmetric results |
+| B8 | medium | The attention key mask was saved without a version check, so changing it before backward gave a wrong gradient. | no error |
+| B9 | **high (silent wrong results)** | When OpenMP delivered fewer threads than requested, the work of the missing threads was never done. | `OMP_THREAD_LIMIT=2`: matmul error 103.8, and 524,288 wrong elements in one elementwise result |
+| B10 | high (robustness) | An exception inside a parallel kernel terminated the process. | `std::terminate` |
+| B11 | high (memory safety) | `conv2d` backward indexed per-thread buffers with the wrong thread number in nested parallel regions. | out-of-bounds access under ASan |
+| B12 | medium (documentation) | The attention table in the README did not match the raw results it cited. | 75.6 / 246.1 ms in the text, 89.0 / 224.0 in the file |
+| B13 | medium (reproducibility) | Backward from several roots ran nodes in the order of their addresses, and leaf hooks likewise. Double backward therefore ran, and could round, differently each time. | 14 of 14 captured double-backward graphs changed from run to run |
+| B14 | low | `conv_transpose2d` rejected output padding of a stride or more, which is valid with dilation. | found by comparison with PyTorch |
+
+B1 to B11 have tests in `tests/test_audit2.cpp` and `tests/test_threads.cpp`, B13 in
+`tests/test_compile.cpp`, B14 in `tests/op_table.h` and `python/tests`. For B12, the
+tables in the README are now generated from the files (`tools/readme_tables.py`)
+and CI checks that they match. B13 was found by the scheduling study, B14 by the
+PyTorch comparison; neither had been noticed by reading the code.
+
+Also changed: attention's double backward used O(T^2) memory and now uses O(T).
+Not changed: the global random generator is still not thread safe.
+
+# First audit (baseline `2c16081`)
 
 This audit was done before the work recorded in `ROADMAP.md` began. It covers the
 code as it stood at commit `2c16081` ("ci: test the portable kernel on an arm64

@@ -279,3 +279,61 @@ TEST_CASE("int8: per-row error bound, both product paths, model integration") {
     CHECK(max_abs_diff(got, ref) < 0.05f * ref.abs().max().item());
     CHECK(max_abs_diff(got, ref) > 0.0f);  // the int8 path really ran
 }
+
+TEST_CASE("model directories: damaged files are rejected or load, and never crash") {
+    // Random edits of every file a model is loaded from. The only acceptable
+    // outcomes are a normal load and tt::Error; the sanitizer builds watch the rest.
+    manual_seed(2);
+    const auto dir = temp_dir("tt_fuzz");
+    const int64_t V = 280, D = 8;
+    std::vector<std::pair<std::string, Tensor>> w{{"model.embed_tokens.weight", Tensor::randn({V, D})}, {"model.norm.weight", Tensor::ones({D})}};
+    const std::string p = "model.layers.0.";
+    for (const char* n : {"self_attn.q_proj", "self_attn.o_proj"}) w.emplace_back(p + n + ".weight", Tensor::randn({D, D}));
+    for (const char* n : {"self_attn.k_proj", "self_attn.v_proj"}) w.emplace_back(p + n + ".weight", Tensor::randn({D / 2, D}));
+    for (const char* n : {"mlp.gate_proj", "mlp.up_proj"}) w.emplace_back(p + n + ".weight", Tensor::randn({12, D}));
+    w.emplace_back(p + "mlp.down_proj.weight", Tensor::randn({D, 12}));
+    for (const char* n : {"input_layernorm", "post_attention_layernorm"}) w.emplace_back(p + n + ".weight", Tensor::ones({D}));
+    save_safetensors((dir / "model.safetensors").string(), w);
+    std::ofstream(dir / "config.json") << R"({"model_type":"llama","vocab_size":280,"hidden_size":8,"num_hidden_layers":1,"num_attention_heads":2,)"
+                                          R"("num_key_value_heads":1,"intermediate_size":12,"max_position_embeddings":32,"tie_word_embeddings":true})";
+    Tokenizer::train("the cat sat on the mat and the hat", V, {"<|end|>"}).save(dir.string());
+    auto use = [&] {
+        const Tokenizer t = Tokenizer::load(dir.string());
+        const auto ids = t.encode("the cat<|end|>", true);
+        t.decode(ids);
+        const auto m = nn::load_pretrained(dir.string());
+        NoGradGuard ng;
+        m->forward({1, 2, 3}, 1);
+    };
+    CHECK_NOTHROW(use());
+    std::mt19937_64 rng(3);
+    for (const char* name : {"model.safetensors", "config.json", "vocab.json", "merges.txt"}) {
+        CAPTURE(name);
+        std::string good;
+        {
+            std::ifstream is(dir / name, std::ios::binary);
+            good.assign(std::istreambuf_iterator<char>(is), {});
+        }
+        REQUIRE(!good.empty());
+        const size_t header = std::string(name) == "model.safetensors" ? std::min<size_t>(good.size(), 1200) : good.size();
+        int rejected = 0;
+        for (int i = 0; i < 250; ++i) {
+            std::string bad = good;
+            const size_t at = rng() % header;
+            if (i % 4 == 0) bad.resize(at);
+            else if (i % 4 == 1) bad.erase(at, 1 + rng() % 8);
+            else if (i % 4 == 2) bad[at] = char(rng());
+            else bad[at] = "0123456789-[]{}\",:"[rng() % 18];
+            std::ofstream(dir / name, std::ios::binary) << bad;
+            try {
+                use();
+            } catch (const Error&) {
+                ++rejected;
+            }
+        }
+        CHECK(rejected > 25);
+        std::ofstream(dir / name, std::ios::binary) << good;
+    }
+    CHECK_NOTHROW(use());
+    std::filesystem::remove_all(dir);
+}

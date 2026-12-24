@@ -28,6 +28,11 @@ jobs:
             os: ubuntu-24.04
             cxx: g++
             flags: -DCMAKE_BUILD_TYPE=Release -DTT_OPENMP=OFF -DTT_WERROR=ON
+          # OpenMP off: libgomp is not instrumented. The tests start their own threads.
+          - name: gcc tsan
+            os: ubuntu-24.04
+            cxx: g++
+            flags: -DCMAKE_BUILD_TYPE=Release -DTT_SANITIZE=thread -DTT_OPENMP=OFF -DTT_BUILD_BENCHMARKS=OFF -DTT_BUILD_EXAMPLES=OFF -DTT_BUILD_RESEARCH=OFF
           - name: linux arm64 (portable kernel)
             os: ubuntu-24.04-arm
             cxx: g++
@@ -46,10 +51,28 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: ctest --test-dir build --output-on-failure
       - name: Examples
-        if: matrix.name != 'gcc asan+ubsan'
+        if: matrix.name != 'gcc asan+ubsan' && matrix.name != 'gcc tsan'
         run: |
           ./build/examples/quickstart
           (cd build && ./examples/spiral)
       - name: GEMM benchmark (smoke)
         if: matrix.name == 'gcc release'
         run: ./build/bench/bench_gemm --quick --threads 2
+
+  python:
+    name: python bindings against pytorch
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy pytest
+          pip install -v .
+      - name: Test
+        run: python -m pytest -q python/tests
+      - name: Tables in the documentation match the raw results
+        run: python tools/readme_tables.py --check

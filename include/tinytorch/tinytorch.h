@@ -23,4 +23,4 @@
 #include "tinytorch/tokenizer.h"
 #include "tinytorch/transformer.h"
 
-#define TINYTORCH_VERSION "1.1.0"
+#define TINYTORCH_VERSION "1.2.0"

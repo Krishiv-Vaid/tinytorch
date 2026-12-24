@@ -58,6 +58,28 @@ memory), recomputes each tile of P as exp(S - m) / l, and accumulates
 one tile at a time. Grouped-query attention (several query heads per key head)
 makes each task own one key head, so the accumulation into dK and dV needs no locks.
 
+## Second derivatives in O(T) memory
+
+Hessian-vector products need the derivative of the backward pass. Composing it
+from matmul and softmax would store several T x T matrices. The same tiling works
+instead. For tangents dQ, dK, dV of the inputs,
+
+    dS   = (dQ K^T + Q dK^T) / sqrt(d)
+    a_i  = sum_j P_ij dS_ij
+    dO_i = sum_j P_ij (dS_ij - a_i) v_j + sum_j P_ij dv_j,
+
+so one tiled pass gives the tangent of the output and the per-query shift a.
+Differentiating the backward formulas needs dP_ij = P_ij (dS_ij - a_i), which a tile
+can again rebuild from m, l and a. That is the kernel for forward over reverse.
+Reverse over reverse differentiates the backward node once more; its adjoint is
+made of the same two products (J u and H u), so it uses the same kernels.
+
+Third derivatives fall back to the textbook composition and its O(T^2) memory.
+
+Memory-efficient higher-order attention is an active topic; see FlashBoB
+([arXiv:2609.24089](https://arxiv.org/abs/2609.24089)) and GradMem
+([arXiv:2603.13875](https://arxiv.org/abs/2603.13875)). No novelty is claimed here.
+
 ## Cost
 
 Forward is 4 Tq Tk d FLOPs (2 for Q K^T, 2 for P V), backward about twice that
@@ -75,13 +97,16 @@ memory at T = 2048 is at least 20 times lower than the reference.
   agree to 1e-13 in double precision.
 - Finite differences (`gradcheck`) and second derivatives (`gradgradcheck`),
   including strided q/k/v views as multi-head attention passes them.
+- Second order: forward over reverse, reverse over reverse and finite differences
+  agree, and match PyTorch's math backend at T = 70 (`python/tests`). A test checks
+  that peak memory of a Hessian-vector product grows linearly in T.
 - End to end: GPT-2, SmolLM2 and stories15M reproduce PyTorch logits, gradients
   and greedy decoding (`ROADMAP.md`).
 
 ## Limitations
 
 - Tile sizes are fixed defaults, not tuned per CPU.
-- The double backward (needed only for `create_graph`) is computed through the
-  reference implementation, so it does use O(T^2) memory.
+- Third and higher derivatives are computed through the reference implementation
+  and use O(T^2) memory.
 - Only boolean-style key masks [B, Tk] and causal masks are supported, not
   arbitrary additive biases such as ALiBi.
