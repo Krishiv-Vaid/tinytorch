@@ -39,7 +39,7 @@ std::cout << tok.decode(out[0]);
 - **Compiled programs equal eager ones** for every op, its gradient and its
   Hessian-vector product; the scheduler equals brute force on 400 random graphs;
   the serving engine equals one-at-a-time generation.
-- **156 test cases, 35,677 assertions**, clean under ASan + UBSan and TSan,
+- **161 test cases, 35,999 assertions**, clean under ASan + UBSan and TSan,
   with GCC and Clang at `-Werror`, and with and without OpenMP.
 - **It trains.** MNIST CNN: 99.31% test accuracy in 3 epochs. Character-level
   GPT (1.8M parameters) on Tiny Shakespeare: validation loss 1.55 nats/character
@@ -203,7 +203,17 @@ decoding in batches, where dequantisation outweighs the saved memory traffic.
 (`distributed_4cpu.md`):
 
 <!-- table distributed -->
+| processes x threads | step ms | speedup | of it all_reduce and waiting ms |
+|---|---:|---:|---:|
+| 1 x 1 | 318.0 (299.2-336.4) | 1.00x | 0.0 |
+| 1 x 4 | 109.6 (106.6-134.4) | 2.90x | 0.0 |
+| 2 x 2 | 107.7 (100.4-135.4) | 2.95x | 6.2 |
+| 4 x 1 | 105.1 (97.6-137.6) | 3.03x | 12.4 |
 <!-- end -->
+
+Splitting the four cores over processes instead of threads makes no reliable difference
+here: the intervals overlap, and shorter runs disagreed about which is faster. The point
+of data parallelism on one machine is a correct, tested implementation, not speed.
 
 **Vectorised kernels** (one thread, 2^20 floats, median, vs one libm call per element;
 version 1.1): exp 11x, tanh 22x, GELU 32x, GELU backward 23x, SiLU 7x, softmax row 3x

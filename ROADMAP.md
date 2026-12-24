@@ -61,7 +61,7 @@ gaps listed · **not started** · **blocked** = needs something this machine lac
 | Profiler, Chrome trace export | partial | for compiled programs; eager ops are not profiled |
 | Benchmarks with statistics and environment record | done | median, min, max, p95, CSV output |
 | CMake package (`find_package(TinyTorch)`) | done | checked with a separate consumer project |
-| CI: gcc, clang, ASan+UBSan, TSan, no-OpenMP, arm64, Python | done | all seven jobs passed on commit `1a3e475` |
+| CI: gcc, clang, ASan+UBSan, TSan, no-OpenMP, arm64, Python | done | see the Actions tab |
 
 ## Verification record
 
@@ -69,11 +69,11 @@ Version 1.2, GCC 13.3 unless noted:
 
 | check | result |
 |---|---|
-| Release, `-Werror`: CTest (full suite, generic GEMM kernel, reduced thread limit) | 156 cases, 35,677 assertions, all pass |
+| Release, `-Werror`: CTest (full suite, generic GEMM kernel, reduced thread limit) | 161 cases, 35,999 assertions, all pass |
 | ASan + UBSan, Debug: same CTest | all pass, no reports |
-| TSan, OpenMP off, library's own threads: full suite | 155 cases (one needs OpenMP), all pass, no reports |
+| TSan, OpenMP off, library's own threads: full suite | 160 cases (one needs OpenMP), all pass, no reports |
 | Clang 18 `-Werror`; GCC without OpenMP `-Werror` | all pass (before the last test-only changes; CI repeats them) |
-| Python bindings against PyTorch 2.16 | 109 tests pass |
+| Python bindings against PyTorch 2.16 | 114 tests pass |
 | Wheel built with `pip`, installed in a clean environment | gradient example correct |
 
 Comparison with PyTorch 2.16 on real checkpoints (`tools/make_reference.py`, then
