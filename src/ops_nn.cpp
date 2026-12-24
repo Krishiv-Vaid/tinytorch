@@ -457,7 +457,7 @@ TensorT<T> conv2d(const TensorT<T>& x_in, const TensorT<T>& w_in, const TensorT<
     TT_CHECK(w_in.dim() == 4, "conv2d: weight must be [O, C, kh, kw], got ", to_string(w_in.shape()));
     TT_CHECK(x_in.size(1) == w_in.size(1), "conv2d: input has ", x_in.size(1), " channels, weight expects ",
              w_in.size(1));
-    TT_CHECK(stride >= 1 && padding >= 0, "conv2d: invalid stride/padding");
+    TT_CHECK(stride >= 1 && padding >= 0 && padding < (int64_t(1) << 40), "conv2d: invalid stride/padding");
     ConvGeom g{x_in.size(0), x_in.size(1), x_in.size(2), x_in.size(3), w_in.size(0), w_in.size(2), w_in.size(3),
                stride, padding, 0, 0};
     g.OH = (g.H + 2 * g.P - g.KH) / g.S + 1;
@@ -540,9 +540,8 @@ TensorT<T> conv2d(const TensorT<T>& x_in, const TensorT<T>& w_in, const TensorT<
                 }
             };
             if (batch_parallel) {
-                detail::parallel_for(0, g.N, 1, [&](int64_t b, int64_t e) {
-                    const int slot = detail::thread_id();
-                    for (int64_t n = b; n < e; ++n) backward_one(n, 1, slot);
+                detail::parallel_parts(0, g.N, 1, [&](int64_t part, int64_t b, int64_t e) {
+                    for (int64_t n = b; n < e; ++n) backward_one(n, 1, int(part));
                 });
             } else {
                 for (int64_t n = 0; n < g.N; ++n) backward_one(n, num_threads(), 0);
@@ -585,7 +584,7 @@ static TensorT<T> pool2d(const TensorT<T>& x_in, int64_t k, int64_t s, bool is_m
                         for (int64_t i = 0; i < k; ++i)
                             for (int64_t j = 0; j < k; ++j) {
                                 const int64_t idx = (h0 + i) * W + w0 + j;
-                                if (xp[idx] > best) {
+                                if (xp[idx] > best || std::isnan(xp[idx])) {
                                     best = xp[idx];
                                     bi = idx;
                                 }

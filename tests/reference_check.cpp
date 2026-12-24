@@ -11,10 +11,11 @@
 using namespace tt;
 
 namespace {
-int failures = 0;
+int failures = 0, checks = 0;
 void report(const char* what, bool ok, const std::string& detail) {
     std::printf("  %-34s %s  %s\n", what, ok ? "ok  " : "FAIL", detail.c_str());
     failures += !ok;
+    ++checks;
 }
 std::vector<int64_t> ints(const Tensor& t) {
     std::vector<int64_t> r;
@@ -34,6 +35,10 @@ double rel_error(const Tensor& a, const Tensor& b) {
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    if (argc < 2) {
+        std::fprintf(stderr, "usage: reference_check MODEL_DIR...\nno model directory given: nothing was checked\n");
+        return 2;
+    }
     for (int a = 1; a < argc; ++a) {
         const std::string dir = argv[a];
         std::printf("%s\n", dir.c_str());
@@ -47,7 +52,7 @@ int main(int argc, char** argv) {
                 const auto got = tok.encode(text);
                 bad += got != ints(ref.tensor("ids." + std::to_string(n))) || (tok.covers_all_bytes() && tok.decode(got) != text);
             }
-            report("tokenizer", bad == 0, std::to_string(n - bad) + "/" + std::to_string(n) + " texts identical");
+            report("tokenizer", n > 0 && bad == 0, std::to_string(n - bad) + "/" + std::to_string(n) + " texts identical");
         }
         auto m = nn::load_pretrained(dir);
         const auto x = ints(ref.tensor("input"));
@@ -79,16 +84,20 @@ int main(int argc, char** argv) {
         }
         if (auto n = std::dynamic_pointer_cast<nn::LayerNorm>(m->norm)) grads[g2 + "ln_f.bias"] = n->bias.grad();
         if (auto n = std::dynamic_pointer_cast<nn::RMSNorm>(m->norm)) grads[ll + "norm.weight"] = n->weight.grad();
+        int n_grads = 0;
         for (auto& [name, e] : ref.entries()) {
             if (name.rfind("grad.", 0) != 0) continue;
             const double r = rel_error(grads.at(name.substr(5)), ref.tensor(name));
+            ++n_grads;
             report(name.substr(0, 34).c_str(), r < 1e-3, "relative error " + num(r));
         }
+        report("reference has gradients", n_grads > 0, std::to_string(n_grads) + " tensors");
         const auto greedy = ints(ref.tensor("greedy"));
         const auto out = nn::generate(*m, {ints(ref.tensor("prompt"))}, {.max_new_tokens = int64_t(greedy.size())})[0];
         const auto same = std::mismatch(greedy.begin(), greedy.end(), out.begin()).first - greedy.begin();
-        report("greedy continuation", out == greedy, std::to_string(same) + "/" + std::to_string(greedy.size()) + " tokens identical");
+        report("greedy continuation", !greedy.empty() && out == greedy, std::to_string(same) + "/" + std::to_string(greedy.size()) + " tokens identical");
     }
-    std::printf(failures ? "%d check(s) FAILED\n" : "all checks passed\n", failures);
+    if (failures) std::printf("%d of %d checks FAILED\n", failures, checks);
+    else std::printf("all %d checks passed\n", checks);
     return failures != 0;
 }

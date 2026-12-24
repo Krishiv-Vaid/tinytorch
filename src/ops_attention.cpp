@@ -176,14 +176,14 @@ TensorT<T> attention(const TensorT<T>& q, const TensorT<T>& k, const TensorT<T>&
     });
 
     if (any_requires_grad<T>({&q, &k, &v})) {
-        Saved<T> sq(q), sk(k), sv(v);
+        Saved<T> sq(q), sk(k), sv(v), sm(mask);
         const detail::SavedOutput<T> so(out);
         const bool rq = q.requires_grad(), rk = k.requires_grad(), rv = v.requires_grad();
         set_history<T>(out, "AttentionBackward", {&q, &k, &v}, [=](const TensorT<T>& go_in) -> Grads<T> {
-            const TensorT<T> qv = sq.get(), kv = sk.get(), v_v = sv.get();
+            const TensorT<T> qv = sq.get(), kv = sk.get(), v_v = sv.get(), km = sm.get();
             if (GradMode::enabled())
                 return detail::vjp_by_composition<T>(go_in, {qv, kv, v_v},
-                                                     [&] { return attention_reference(qv, kv, v_v, opt, mask); });
+                                                     [&] { return attention_reference(qv, kv, v_v, opt, km); });
             const TensorT<T> go = go_in.contiguous(), ov = so.get();
             TensorT<T> gq, gk, gv;
             if (rq) gq = TensorT<T>::zeros(qv.shape());
@@ -201,7 +201,7 @@ TensorT<T> attention(const TensorT<T>& q, const TensorT<T>& k, const TensorT<T>&
                 for (int64_t u = u0; u < u1; ++u)
                     for (int64_t hh = 0; hh < share; ++hh) {
                         const int64_t b = u / g.Hk, h = u % g.Hk * share + hh;
-                        const T* mk = mask.defined() ? mask.data() + b * g.Tk : nullptr;
+                        const T* mk = km.defined() ? km.data() + b * g.Tk : nullptr;
                         for (int64_t q0 = 0; q0 < g.Tq; q0 += g.qb) {
                             const int64_t q1 = std::min(g.Tq, q0 + g.qb), nq = q1 - q0, row = (b * g.H + h) * g.Tq + q0;
                             const T* dO = go.data() + row * g.D;

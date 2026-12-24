@@ -1,6 +1,7 @@
 #include "tinytorch/gradcheck.h"
 
 #include <cmath>
+#include <limits>
 #include <random>
 #include <sstream>
 
@@ -67,10 +68,17 @@ GradcheckResult gradcheck(const GradcheckFn& f, const std::vector<TensorD>& inpu
             const double a = analytic[size_t(i)];
             const double err = std::abs(a - numeric);
             const double rel = err / std::max(1e-12, std::abs(numeric));
-            res.max_abs_error = std::max(res.max_abs_error, err);
+            // std::max(x, NaN) returns x, which would hide it from the summary too.
+            if (!std::isfinite(err)) res.max_abs_error = std::numeric_limits<double>::infinity();
+            else res.max_abs_error = std::max(res.max_abs_error, err);
             if (std::abs(numeric) > opt.atol) res.max_rel_error = std::max(res.max_rel_error, rel);
             ++res.checked;
-            if ((err > opt.atol + opt.rtol * std::abs(numeric) || std::isnan(a)) && res.ok) {
+            // Written as "not within tolerance" and checked for finiteness first: every
+            // comparison with NaN is false and inf > inf is false, so the obvious
+            // `err > tol` would accept a non-finite numeric derivative.
+            const bool within = std::isfinite(a) && std::isfinite(numeric) &&
+                                err <= opt.atol + opt.rtol * std::abs(numeric);
+            if (!within && res.ok) {
                 res.ok = false;
                 fail << "input " << k << ", element " << i << ": analytic " << a << ", numeric " << numeric
                      << " (abs error " << err << ")";
@@ -78,6 +86,10 @@ GradcheckResult gradcheck(const GradcheckFn& f, const std::vector<TensorD>& inpu
         });
     }
     res.message = fail.str();
+    if (res.checked == 0 && !opt.allow_empty) {
+        res.ok = false;
+        res.message = "no partial derivative was compared (every checked input is empty)";
+    }
     for (auto& x : inputs) x.impl_ptr()->grad.reset();
     return res;
 }

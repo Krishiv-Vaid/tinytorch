@@ -139,7 +139,8 @@ TensorT<T> pad(const TensorT<T>& a, const std::vector<std::pair<int64_t, int64_t
     Shape os = a.shape();
     for (size_t d = 0; d < os.size(); ++d) {
         TT_CHECK(padding[d].first >= 0 && padding[d].second >= 0, "pad: negative padding");
-        os[d] += padding[d].first + padding[d].second;
+        TT_CHECK(!__builtin_add_overflow(os[d], padding[d].first, &os[d]) &&
+                     !__builtin_add_overflow(os[d], padding[d].second, &os[d]), "pad: padded size overflows");
     }
     const Strides st = contiguous_strides(a.shape());
     auto pos = std::make_shared<std::vector<int64_t>>(size_t(numel(os)));
@@ -187,7 +188,8 @@ TensorT<T> repeat(const TensorT<T>& a, const std::vector<int64_t>& reps) {
         const int64_t s = d < lead ? 1 : a.shape()[d - lead];
         base.insert(base.end(), {1, s});
         wide.insert(wide.end(), {reps[d], s});
-        out.push_back(reps[d] * s);
+        out.push_back(0);
+        TT_CHECK(!__builtin_mul_overflow(reps[d], s, &out.back()), "repeat: repeated size overflows");
     }
     return a.reshape(base).expand(wide).reshape(out);
 }

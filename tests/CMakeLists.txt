@@ -3,6 +3,7 @@ add_executable(tinytorch_tests
   test_allocator.cpp
   test_attention.cpp
   test_audit.cpp
+  test_audit2.cpp
   test_autograd.cpp
   test_gemm.cpp
   test_gradcheck.cpp
@@ -12,6 +13,7 @@ add_executable(tinytorch_tests
   test_ops.cpp
   test_shape.cpp
   test_tensor.cpp
+  test_threads.cpp
   test_transformer.cpp
   test_vecmath.cpp)
 target_link_libraries(tinytorch_tests PRIVATE tinytorch)
@@ -20,7 +22,15 @@ add_test(NAME tinytorch_tests COMMAND tinytorch_tests)
 # The portable kernel must pass the same suite.
 add_test(NAME tinytorch_tests_generic_gemm COMMAND tinytorch_tests -tc=*gemm*,*matmul*,*conv*,*linear*)
 set_tests_properties(tinytorch_tests_generic_gemm PROPERTIES ENVIRONMENT TT_GEMM_KERNEL=generic)
+# Containers and OMP_DYNAMIC can deliver fewer threads than a region requests.
+add_test(NAME tinytorch_tests_thread_limit COMMAND tinytorch_tests)
+set_tests_properties(tinytorch_tests_thread_limit PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4;OMP_THREAD_LIMIT=2")
+# Each run uses every core; running them side by side only makes OpenMP teams spin.
+set_tests_properties(tinytorch_tests tinytorch_tests_generic_gemm tinytorch_tests_thread_limit PROPERTIES PROCESSORS 4)
 
 # Comparison with PyTorch on pretrained weights; needs files made by tools/make_reference.py.
 add_executable(reference_check reference_check.cpp)
 target_link_libraries(reference_check PRIVATE tinytorch)
+# With no model directory nothing can be checked, and that must not look like a pass.
+add_test(NAME reference_check_requires_input COMMAND reference_check)
+set_tests_properties(reference_check_requires_input PROPERTIES WILL_FAIL TRUE)

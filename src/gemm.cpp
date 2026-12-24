@@ -340,8 +340,9 @@ void gemm_impl(int max_threads, int64_t M, int64_t N, int64_t K, T alpha, const 
 #pragma omp for schedule(static)
                     for (int64_t p = 0; p < n_panels; ++p) pack_b(p, p + 1);
                     // The implicit barrier above publishes the packed B panel.
-                    const int t = omp_get_thread_num();
-                    if (t < nt) run_tile(t / np, t % np);
+                    // Dealt round-robin: the team may be smaller than requested.
+                    const int team = omp_get_num_threads();
+                    for (int t = omp_get_thread_num(); t < nt; t += team) run_tile(t / np, t % np);
                 }
                 continue;
             }

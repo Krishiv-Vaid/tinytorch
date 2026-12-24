@@ -20,6 +20,8 @@ struct GradcheckOptions {
     double atol = 1e-6;
     double rtol = 1e-4;
     uint64_t seed = 1234;
+    // A check that compared nothing fails unless this is set.
+    bool allow_empty = false;
 };
 
 struct GradcheckResult {
@@ -33,6 +35,7 @@ struct GradcheckResult {
 
 using GradcheckFn = std::function<TensorD(const std::vector<TensorD>&)>;
 
+// Fails on any non-finite analytic or numeric derivative, and when nothing was compared.
 // Inputs that require grad are checked; the others are held constant.
 GradcheckResult gradcheck(const GradcheckFn& f, const std::vector<TensorD>& inputs, GradcheckOptions opt = {});
 

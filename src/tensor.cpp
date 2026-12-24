@@ -341,7 +341,11 @@ TensorT<T> TensorT<T>::from(const std::vector<T>& data, const Shape& shape, bool
 template <class T>
 TensorT<T> TensorT<T>::arange(T start, T stop, T step) {
     TT_CHECK(step != T(0), "arange: step must be nonzero");
-    const auto n = std::max<int64_t>(0, int64_t(std::ceil((stop - start) / step)));
+    // Counted in double and range-checked first: converting a NaN or an
+    // out-of-range value to an integer is undefined.
+    const double count = std::ceil((double(stop) - double(start)) / double(step));
+    TT_CHECK(count < double(int64_t(1) << 62), "arange: ", start, " to ", stop, " step ", step, " is not a finite range");
+    const int64_t n = count > 0 ? int64_t(count) : 0;
     TensorT t = empty({n});
     for (int64_t i = 0; i < n; ++i) t.data()[i] = start + T(i) * step;
     return t;
@@ -585,6 +589,8 @@ TensorT<T> TensorT<T>::expand(const Shape& target_in) const {
             TT_CHECK(i >= lead, "expand: -1 is not allowed for new leading dims");
             target[i] = shape()[i - lead];
         }
+    for (int64_t s : target) TT_CHECK(s >= 0, "expand: negative size in ", tt::to_string(target));
+    (void)tt::numel(target);  // throws if the expanded shape has more than 2^63 - 1 elements
     if (target == shape()) return *this;
     TensorT out = make_view(target, broadcast_strides(shape(), strides(), target), offset());
     if (any_requires_grad<T>({this})) {
@@ -660,8 +666,10 @@ TensorT<T> TensorT<T>::slice(int64_t d, int64_t start, int64_t end, int64_t step
     end = std::clamp<int64_t>(end, start, n);
     Shape s = shape();
     Strides st = strides();
-    s[d] = (end - start + step - 1) / step;
-    st[d] *= step;
+    // Written so that no intermediate overflows for any step, including INT64_MAX.
+    s[d] = end == start ? 0 : (end - start - 1) / step + 1;
+    // With at most one element the stride is never used; keep it representable.
+    if (s[d] > 1) st[d] *= step;
     TensorT out = make_view(s, st, offset() + start * strides()[d]);
     if (any_requires_grad<T>({this})) {
         Shape in_shape = shape();
@@ -676,8 +684,8 @@ template <class T>
 TensorT<T> TensorT<T>::narrow(int64_t d, int64_t start, int64_t length) const {
     d = normalize_dim(d, dim());
     if (start < 0) start += shape()[d];
-    TT_CHECK(start >= 0 && length >= 0 && start + length <= shape()[d], "narrow: range [", start, ", ",
-             start + length, ") out of bounds for size ", shape()[d]);
+    TT_CHECK(start >= 0 && length >= 0 && start <= shape()[d] && length <= shape()[d] - start, "narrow: start ", start,
+             ", length ", length, " out of bounds for size ", shape()[d]);
     return slice(d, start, start + length);
 }
 

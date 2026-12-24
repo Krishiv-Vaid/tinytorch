@@ -75,11 +75,12 @@ TensorT<T> div(const TensorT<T>& a, const TensorT<T>& b) {
     return out;
 }
 
-// Ties split the gradient evenly between both inputs.
+// Ties split the gradient evenly between both inputs. A NaN in either input gives
+// NaN whichever side it is on, as in PyTorch and IEEE 754 maximum.
 template <class T>
 static TensorT<T> extremum(const TensorT<T>& a, const TensorT<T>& b, bool is_max) {
-    TensorT<T> out = is_max ? binary_map(a, b, [](T x, T y) { return x >= y ? x : y; })
-                            : binary_map(a, b, [](T x, T y) { return x <= y ? x : y; });
+    TensorT<T> out = is_max ? binary_map(a, b, [](T x, T y) { return x >= y || x != x ? x : y; })
+                            : binary_map(a, b, [](T x, T y) { return x <= y || x != x ? x : y; });
     if (any_requires_grad<T>({&a, &b})) {
         Saved<T> sa(a), sb(b);
         Shape sha = a.shape(), shb = b.shape();
@@ -297,7 +298,10 @@ TensorT<T> gelu(const TensorT<T>& a) {
             const T du = k * (T(1) + T(3) * c * x * x);
             return T(0.5) * (T(1) + th) + T(0.5) * x * (T(1) - th * th) * du;
         },
-        [](const TensorT<T>& x) {
+        [](const TensorT<T>& x_in) {
+            // Beyond |x| = 20 every derivative equals its limit in float and double;
+            // clamping keeps x^2 finite there (0 * inf would be NaN).
+            const TensorT<T> x = clamp(x_in, T(-20), T(20));
             const TensorT<T> x2 = square(x), th = tanh(mul_scalar(mul(x, add_scalar(mul_scalar(x2, c), T(1))), k));
             const TensorT<T> du = mul_scalar(add_scalar(mul_scalar(x2, T(3) * c), T(1)), k);
             return mul_scalar(add(add_scalar(th, T(1)), mul(mul(x, rsub_scalar(square(th), T(1))), du)), T(0.5));
