@@ -39,6 +39,9 @@ struct CompileOptions {
     bool plan_memory = true;
     ScheduleKind schedule = ScheduleKind::Program;
     int64_t schedule_states = 20'000;  // budget for MinPeak
+    // An explicit order instead, as indices into memory_problem().ops of the same
+    // function compiled with ScheduleKind::Program.
+    std::vector<int> order = {};
     bool verify = true;
 };
 

@@ -1,0 +1,2 @@
+add_executable(scheduling_study scheduling/study.cpp)
+target_link_libraries(scheduling_study PRIVATE tinytorch)

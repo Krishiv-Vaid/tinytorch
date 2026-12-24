@@ -686,9 +686,11 @@ Compiled<T> compile(const MultiFn<T>& f, const std::vector<TensorT<T>>& example,
     plan.observe(example);
     plan.build_problem();
     for (auto& b : plan.buffers) prog->stats.total_bytes += b.bytes;
-    if (opt.schedule != ScheduleKind::Program) {
-        std::vector<int> order;
-        if (opt.schedule == ScheduleKind::Greedy) {
+    if (opt.schedule != ScheduleKind::Program || !opt.order.empty()) {
+        std::vector<int> order = opt.order;
+        if (!order.empty()) {
+            schedule_peak(prog->problem, order);  // throws if invalid
+        } else if (opt.schedule == ScheduleKind::Greedy) {
             order = greedy_order(prog->problem);
         } else {
             const ExactResult r = min_peak_order(prog->problem, {.max_states = opt.schedule_states});

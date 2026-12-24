@@ -59,6 +59,8 @@ TensorT<T> dense(const TensorT<T>& t) {
 struct AttnGeom {
     int64_t B, H, Hk, Tq, Tk, D, qb, kb;
     bool causal;
+    // Query blocks per task: small problems are not worth waking threads for.
+    int64_t grain() const { return std::max<int64_t>(1, 32768 / std::max<int64_t>(1, std::min(qb, Tq) * Tk * D)); }
     // Number of keys query i may see.
     int64_t visible(int64_t i) const { return causal ? std::min(Tk, i + 1 + (Tk - Tq)) : Tk; }
 };
@@ -153,7 +155,7 @@ Attended<T> attention_kernel(const AttnGeom& g, const TensorT<T>& q, const Tenso
     TensorT<T> out = fresh_zeros<T>({g.B, g.H, g.Tq, g.D}), stats = TensorT<T>::empty({g.B, g.H, g.Tq, 2});
     const View4<T> vq(q), vk(k), vv(v);
     const int64_t blocks = (g.Tq + g.qb - 1) / g.qb;
-    detail::parallel_for(0, g.B * g.H * blocks, 1, [&](int64_t u0, int64_t u1) {
+    detail::parallel_for(0, g.B * g.H * blocks, g.grain(), [&](int64_t u0, int64_t u1) {
         ScratchMark scratch;
         T* s = scratch.arena().template allocate_array<T>(size_t(g.qb * g.kb));
         T* m = scratch.arena().template allocate_array<T>(size_t(g.qb));            // running maximum
@@ -249,7 +251,7 @@ Attended<T> attention_jvp_kernel(const AttnGeom& g, const TensorT<T>& q, const T
     std::optional<View4<T>> vdv;
     if (dv.defined()) vdv.emplace(dv);
     const int64_t blocks = (g.Tq + g.qb - 1) / g.qb;
-    detail::parallel_for(0, g.B * g.H * blocks, 1, [&](int64_t u0, int64_t u1) {
+    detail::parallel_for(0, g.B * g.H * blocks, g.grain(), [&](int64_t u0, int64_t u1) {
         ScratchMark scratch;
         T* p = scratch.arena().template allocate_array<T>(size_t(g.qb * g.kb));
         T* ds = scratch.arena().template allocate_array<T>(size_t(g.qb * g.kb));
@@ -299,7 +301,7 @@ struct Wrt {
 template <class F>
 void for_key_heads(const AttnGeom& g, int buffers, const F& body) {
     const int64_t share = g.H / g.Hk;
-    detail::parallel_for(0, g.B * g.Hk, 1, [&](int64_t u0, int64_t u1) {
+    detail::parallel_for(0, g.B * g.Hk, std::max<int64_t>(1, g.grain() * std::min(g.qb, g.Tq) / std::max<int64_t>(1, g.Tq * share)), [&](int64_t u0, int64_t u1) {
         ScratchMark scratch;
         std::vector<std::byte*> buf;  // tile-sized, large enough for double
         for (int i = 0; i < buffers; ++i)

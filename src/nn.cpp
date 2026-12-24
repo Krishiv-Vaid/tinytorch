@@ -61,7 +61,10 @@ ParameterSwap::ParameterSwap(const Module& m, const std::vector<Tensor>& values)
     for (size_t i = 0; i < values.size(); ++i) {
         TensorImpl<float>& p = *params_[i].impl_ptr();
         saved_.push_back(p);
-        p = *values[i].detach().impl_ptr();
+        p = *values[i].impl_ptr();  // keeps a tangent and a trace entry
+        p.grad_fn = nullptr;
+        p.grad = nullptr;
+        p.hooks.clear();
         p.requires_grad = true;
     }
 }

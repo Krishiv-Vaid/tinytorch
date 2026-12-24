@@ -190,6 +190,13 @@ Tensor TransformerLM::step(const std::vector<int64_t>& tokens, int64_t batch, KV
     return run(tokens, batch, &cache, left_pad, true).reshape({batch, cfg_.vocab_size});
 }
 
+Tensor TransformerLM::step_all(const std::vector<int64_t>& tokens, int64_t batch, KVCache& cache) {
+    NoGradGuard ng;
+    TT_CHECK(cache.k.size() == blocks.size() && (blocks.empty() || cache.k[0].size(0) == batch), "transformer: cache does not match");
+    TT_CHECK(cache.length + int64_t(tokens.size()) / batch <= cache.capacity, "transformer: KV cache is full (", cache.capacity, ")");
+    return run(tokens, batch, &cache, {}, false);
+}
+
 // ---------------------------------------------------------------- generation
 
 int64_t sample_token(const float* logits, int64_t V, const std::vector<int64_t>& history, const SamplingOptions& opt,

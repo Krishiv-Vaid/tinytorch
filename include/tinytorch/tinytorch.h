@@ -6,6 +6,7 @@
 #include "tinytorch/autograd.h"
 #include "tinytorch/compile.h"
 #include "tinytorch/dtype.h"
+#include "tinytorch/engine.h"
 #include "tinytorch/error.h"
 #include "tinytorch/gemm.h"
 #include "tinytorch/gradcheck.h"

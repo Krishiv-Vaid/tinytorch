@@ -15,6 +15,7 @@ option(TT_NATIVE "Compile everything with -march=native (kernels are runtime-dis
 option(TT_BUILD_TESTS "Build the test suite" ON)
 option(TT_BUILD_BENCHMARKS "Build the benchmarks" ON)
 option(TT_BUILD_EXAMPLES "Build the examples" ON)
+option(TT_BUILD_RESEARCH "Build the programs of the studies in research/" ON)
 option(TT_WERROR "Treat warnings as errors" OFF)
 set(TT_SANITIZE "" CACHE STRING "Sanitizers to enable, e.g. address,undefined")
 
@@ -23,6 +24,7 @@ add_library(tinytorch
   src/autograd.cpp
   src/compile.cpp
   src/dtype.cpp
+  src/engine.cpp
   src/fused.cpp
   src/gemm.cpp
   src/gemm_x86.cpp
@@ -92,6 +94,10 @@ if(TT_BUILD_BENCHMARKS)
 endif()
 if(TT_BUILD_EXAMPLES)
   add_subdirectory(examples)
+endif()
+
+if(TT_BUILD_RESEARCH)
+  add_subdirectory(research)
 endif()
 
 include(GNUInstallDirs)

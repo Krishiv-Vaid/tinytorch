@@ -98,6 +98,8 @@ public:
     // [B, vocab]. For prompts of different lengths, pad on the left and pass
     // the pad counts: padded positions are hidden and real ones numbered from 0.
     Tensor step(const std::vector<int64_t>& tokens, int64_t batch, KVCache& cache, const std::vector<int64_t>& left_pad = {});
+    // The same, returning the logits after every token given: [B, T, vocab].
+    Tensor step_all(const std::vector<int64_t>& tokens, int64_t batch, KVCache& cache);
 
     // Int8 weights for every linear layer and the output head (inference only;
     // embeddings and norms stay float).
