@@ -234,3 +234,45 @@ TEST_CASE("compile: a transformer training step with momentum follows eager trai
     CHECK(last_e < 0.7f * first);
     CHECK(model.parameters()[0].requires_grad());  // the swap restored the module
 }
+
+TEST_CASE("the backward engine runs multi-root graphs in the same order every time") {
+    // Double backward starts from one root per parameter. The order used to follow
+    // node addresses, so it changed between otherwise identical runs.
+    manual_seed(4);
+    std::vector<Tensor> in;
+    for (int i = 0; i < 6; ++i) in.push_back(Tensor::randn({5, 5}));
+    const MultiFn<float> hvp = [](const std::vector<Tensor>& a) {
+        std::vector<Tensor> p;
+        for (size_t i = 0; i < 3; ++i) p.push_back(a[i].detach()), p.back().requires_grad_(true);
+        const Tensor loss = square(tanh(tanh(p[0].matmul(p[1])).matmul(p[2]))).sum();
+        return grad<float>(grad<float>({loss}, p, {}, {.create_graph = true}), p, {a[3], a[4], a[5]});
+    };
+    const std::string ir = compile(hvp, in, {.fuse = false}).ir();
+    std::vector<std::vector<float>> want;
+    for (auto& t : hvp(in)) want.push_back(t.to_vector());
+    std::vector<Tensor> clutter;  // moves the heap around
+    for (int r = 0; r < 10; ++r) {
+        for (int k = 0; k <= r; ++k) clutter.push_back(Tensor::zeros({k + 1}));
+        CHECK(compile(hvp, in, {.fuse = false}).ir() == ir);
+        const auto got = hvp(in);
+        for (size_t i = 0; i < got.size(); ++i) CHECK(got[i].to_vector() == want[i]);
+    }
+
+    // Leaf hooks fire in graph order too.
+    std::vector<int> first;
+    for (int r = 0; r < 5; ++r) {
+        std::vector<int> fired;
+        std::vector<Tensor> x;
+        Tensor y = Tensor::zeros({2});
+        for (int i = 0; i < 12; ++i) {
+            x.push_back(Tensor::ones({2}, true));
+            x.back().register_hook([&fired, i](const Tensor& g) { fired.push_back(i); return g; });
+            y = y + x.back() * float(i);
+            clutter.push_back(Tensor::zeros({r + i + 1}));
+        }
+        y.sum().backward();
+        CHECK(fired.size() == 12);
+        if (r == 0) first = fired;
+        CHECK(fired == first);
+    }
+}

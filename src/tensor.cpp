@@ -259,7 +259,11 @@ std::vector<TensorT<T>> run_engine(const std::vector<TensorT<T>>& roots, const s
     std::unordered_map<Node<T>*, int> deps;
     std::unordered_map<Node<T>*, TensorT<T>> pending;
     std::unordered_map<TensorImpl<T>*, TensorT<T>> leaf_pending;  // captured or hooked leaves
-    std::vector<Node<T>*> stack, order;
+    // The maps are keyed by address, so iterating them would make the order of
+    // execution, and with it rounding and hook order, depend on the heap. These
+    // lists hold the same keys in the order the graph was walked.
+    std::vector<Node<T>*> stack, order, discovered;
+    std::vector<TensorImpl<T>*> leaf_order;
 
     std::unordered_set<Node<T>*> capture_nodes;
     std::unordered_set<TensorImpl<T>*> capture_leaves;
@@ -274,7 +278,8 @@ std::vector<TensorT<T>> run_engine(const std::vector<TensorT<T>>& roots, const s
             return;
         }
         auto [it, inserted] = leaf_pending.try_emplace(leaf.get(), g);
-        if (!inserted) it->second = add(it->second, g);
+        if (inserted) leaf_order.push_back(leaf.get());
+        else it->second = add(it->second, g);
     };
 
     // Count, for every node reachable from the roots, how many edges point at it.
@@ -290,7 +295,7 @@ std::vector<TensorT<T>> run_engine(const std::vector<TensorT<T>>& roots, const s
         Node<T>* n = root.grad_fn().get();
         auto [it, inserted] = pending.try_emplace(n, grads[r]);
         if (!inserted) it->second = add(it->second, grads[r]);
-        if (deps.try_emplace(n, 0).second) stack.push_back(n);
+        if (deps.try_emplace(n, 0).second) stack.push_back(n), discovered.push_back(n);
     }
     std::unordered_map<TensorImpl<T>*, std::shared_ptr<TensorImpl<T>>> hooked_leaves;
     while (!stack.empty()) {
@@ -301,12 +306,12 @@ std::vector<TensorT<T>> run_engine(const std::vector<TensorT<T>>& roots, const s
             if (!e.fn) continue;
             auto [it, inserted] = deps.try_emplace(e.fn.get(), 0);
             ++it->second;
-            if (inserted) stack.push_back(e.fn.get());
+            if (inserted) stack.push_back(e.fn.get()), discovered.push_back(e.fn.get());
         }
     }
     // Kahn's algorithm: every node comes after all of its consumers.
-    for (auto& [n, d] : deps)
-        if (d == 0) stack.push_back(n);
+    for (size_t i = discovered.size(); i-- > 0;)
+        if (deps[discovered[i]] == 0) stack.push_back(discovered[i]);
     order.reserve(deps.size());
     while (!stack.empty()) {
         Node<T>* n = stack.back();
@@ -365,7 +370,7 @@ std::vector<TensorT<T>> run_engine(const std::vector<TensorT<T>>& roots, const s
 
     std::vector<TensorT<T>> out;
     if (!captures) {
-        for (auto& [leaf, g] : leaf_pending) accumulate_leaf(*leaf, run_hooks(leaf->hooks, g));
+        for (auto* leaf : leaf_order) accumulate_leaf(*leaf, run_hooks(leaf->hooks, leaf_pending[leaf]));
         return out;
     }
     for (auto& c : *captures) {
