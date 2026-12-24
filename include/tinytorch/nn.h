@@ -63,6 +63,21 @@ private:
 
 using ModulePtr = std::shared_ptr<Module>;
 
+// While alive, the module's parameters() hold `values` (same shapes, fresh leaves
+// that require grad) instead of their own data. Turns a module into a function of
+// its parameters, for compile() and for functional transforms.
+class ParameterSwap {
+public:
+    ParameterSwap(const Module& m, const std::vector<Tensor>& values);
+    ~ParameterSwap();
+    ParameterSwap(const ParameterSwap&) = delete;
+    ParameterSwap& operator=(const ParameterSwap&) = delete;
+
+private:
+    std::vector<Tensor> params_;
+    std::vector<TensorImpl<float>> saved_;
+};
+
 // ---------------------------------------------------------------- initialisers
 
 namespace init {

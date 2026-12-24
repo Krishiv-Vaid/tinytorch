@@ -66,7 +66,9 @@ int Trace<T>::value_of(const TensorT<T>& t, const char* consumer) {
         RawScope raw;
         NoArenaGuard heap;
         v.kind = ValueKind::Constant;
-        v.own_copy = impl.factory_constant;
+        // Older tensors are held by reference (their version is checked on every
+        // call); a factory result of this trace is copied, since its owner may reuse it.
+        v.own_copy = impl.storage->id() >= first_storage;
         v.constant = v.own_copy ? t.detach().clone() : t.detach();
         v.version = v.constant.storage()->version();
     }

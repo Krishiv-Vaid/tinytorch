@@ -21,7 +21,9 @@ set(TT_SANITIZE "" CACHE STRING "Sanitizers to enable, e.g. address,undefined")
 add_library(tinytorch
   src/allocator.cpp
   src/autograd.cpp
+  src/compile.cpp
   src/dtype.cpp
+  src/fused.cpp
   src/gemm.cpp
   src/gemm_x86.cpp
   src/gradcheck.cpp
@@ -39,6 +41,7 @@ add_library(tinytorch
   src/quant.cpp
   src/random.cpp
   src/safetensors.cpp
+  src/schedule.cpp
   src/shape.cpp
   src/tensor.cpp
   src/tokenizer.cpp

@@ -53,6 +53,22 @@ void Module::zero_grad() {
     for (auto& t : parameters()) t.zero_grad();
 }
 
+ParameterSwap::ParameterSwap(const Module& m, const std::vector<Tensor>& values) : params_(m.parameters()) {
+    TT_CHECK(values.size() == params_.size(), "ParameterSwap: ", values.size(), " values for ", params_.size(), " parameters");
+    for (size_t i = 0; i < values.size(); ++i)
+        TT_CHECK(values[i].defined() && values[i].shape() == params_[i].shape(), "ParameterSwap: value ", i, " must have shape ",
+                 to_string(params_[i].shape()));
+    for (size_t i = 0; i < values.size(); ++i) {
+        TensorImpl<float>& p = *params_[i].impl_ptr();
+        saved_.push_back(p);
+        p = *values[i].detach().impl_ptr();
+        p.requires_grad = true;
+    }
+}
+ParameterSwap::~ParameterSwap() {
+    for (size_t i = 0; i < saved_.size(); ++i) *params_[i].impl_ptr() = saved_[i];
+}
+
 void Module::summarize(std::ostream& os, const std::string& label, int depth) const {
     int64_t own = 0;
     for (auto& [n, t] : params_)

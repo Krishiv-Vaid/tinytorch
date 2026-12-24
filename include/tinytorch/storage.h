@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "tinytorch/allocator.h"
 
@@ -42,5 +43,28 @@ private:
     uint64_t version_ = 0;
     uint64_t id_;
 };
+
+namespace detail {
+// Memory the graph executor planned for the results of the op about to run:
+// Storage::create on this thread takes an unused slot of exactly the requested size.
+struct StorageSlot {
+    std::byte* data;
+    size_t bytes;
+    bool used;
+};
+class StorageSlots {
+public:
+    StorageSlots(std::vector<StorageSlot>& slots, std::shared_ptr<void> keepalive);
+    ~StorageSlots();
+    StorageSlots(const StorageSlots&) = delete;
+    StorageSlots& operator=(const StorageSlots&) = delete;
+    static std::byte* take(size_t bytes, std::shared_ptr<void>& keepalive);
+
+private:
+    std::vector<StorageSlot>& slots_;
+    std::shared_ptr<void> keepalive_;
+    StorageSlots* previous_;
+};
+}  // namespace detail
 
 }  // namespace tt

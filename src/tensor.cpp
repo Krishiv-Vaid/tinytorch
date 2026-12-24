@@ -20,8 +20,30 @@ namespace tt {
 
 // ---------------------------------------------------------------- storage
 
+namespace detail {
+namespace {
+thread_local StorageSlots* t_slots = nullptr;
+}
+StorageSlots::StorageSlots(std::vector<StorageSlot>& slots, std::shared_ptr<void> keepalive)
+    : slots_(slots), keepalive_(std::move(keepalive)), previous_(t_slots) {
+    t_slots = this;
+}
+StorageSlots::~StorageSlots() { t_slots = previous_; }
+std::byte* StorageSlots::take(size_t bytes, std::shared_ptr<void>& keepalive) {
+    if (!t_slots) return nullptr;
+    for (auto& s : t_slots->slots_)
+        if (!s.used && s.bytes == bytes) {
+            s.used = true;
+            keepalive = t_slots->keepalive_;
+            return s.data;
+        }
+    return nullptr;
+}
+}  // namespace detail
+
 std::shared_ptr<Storage> Storage::create(size_t nbytes) {
     std::shared_ptr<void> keep;
+    if (void* p = detail::StorageSlots::take(nbytes, keep)) return std::make_shared<Storage>(p, nbytes, nullptr, std::move(keep));
     if (void* p = ArenaScope::allocate(nbytes, keep))
         return std::make_shared<Storage>(p, nbytes, nullptr, std::move(keep));
     Allocator* a = default_allocator();
@@ -423,6 +445,7 @@ TensorT<T> TensorT<T>::from(const std::vector<T>& data, const Shape& shape, bool
     TensorT t = empty(shape);
     std::copy(data.begin(), data.end(), t.data());
     t.impl().requires_grad = requires_grad;
+    t.impl().factory_constant = true;
     return t;
 }
 
