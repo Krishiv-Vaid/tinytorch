@@ -28,6 +28,7 @@ add_library(tinytorch
   src/json.cpp
   src/nn.cpp
   src/ops_attention.cpp
+  src/ops_conv.cpp
   src/ops_elementwise.cpp
   src/ops_index.cpp
   src/ops_linalg.cpp
@@ -41,6 +42,7 @@ add_library(tinytorch
   src/shape.cpp
   src/tensor.cpp
   src/tokenizer.cpp
+  src/trace.cpp
   src/transformer.cpp
   src/vecmath.cpp)
 add_library(TinyTorch::tinytorch ALIAS tinytorch)

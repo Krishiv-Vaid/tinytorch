@@ -3,6 +3,7 @@
 
 #include <vector>
 
+#include "op_hooks.h"
 #include "strided.h"
 #include "tinytorch/ops.h"
 #include "vecmath.h"
@@ -15,25 +16,46 @@ using Grads = std::vector<TensorT<T>>;
 // An op's own output, saved for its backward pass. Holding the output itself
 // would make a reference cycle (output -> node -> output), so this keeps a
 // detached alias plus a weak link to the node, and reconnects the two when the
-// backward pass is being recorded (create_graph).
+// backward pass is being recorded (create_graph). Call attach() last, after the
+// output has its node, tangent and trace entry.
 template <class T>
 class SavedOutput {
 public:
-    explicit SavedOutput(const TensorT<T>& out)
-        : value_(out.detach()), node_(std::make_shared<std::weak_ptr<Node<T>>>()) {}
-    void attach(const TensorT<T>& out) const { *node_ = out.grad_fn(); }
+    explicit SavedOutput(const TensorT<T>& out) : value_(out.detach()), link_(std::make_shared<Link>()) {}
+    void attach(const TensorT<T>& out) const {
+        link_->node = out.grad_fn();
+        const auto& src = out.impl_ptr();
+        const auto dst = value_.get().impl_ptr();
+        dst->trace_epoch = src->trace_epoch;
+        dst->trace_value = src->trace_value;
+        if (has_tangent(out)) {
+            // Without its own history: a tangent recorded by a differentiable
+            // scope refers back to this node, which would be a cycle again.
+            const TensorT<T> t = tangent_of(out);
+            link_->tangent_has_history = t.requires_grad();
+            dst->tangent = t.detach().impl_ptr();
+            dst->tangent_scope = src->tangent_scope;
+        }
+    }
     TensorT<T> get() const {
         TensorT<T> v = value_.get();
+        TT_CHECK(!(link_->tangent_has_history && ForwardAD::enabled() && has_tangent(v)),
+                 "differentiating forward-over-reverse tangents again (third-order mixed mode) is not supported; "
+                 "use tt::grad with create_graph");
         if (!GradMode::enabled()) return v;
-        v = v.detach();
-        v.impl_ptr()->grad_fn = node_->lock();
-        v.impl_ptr()->requires_grad = v.impl_ptr()->grad_fn != nullptr;
-        return v;
+        auto impl = std::make_shared<TensorImpl<T>>(*v.impl_ptr());
+        impl->grad_fn = link_->node.lock();
+        impl->requires_grad = impl->grad_fn != nullptr;
+        return TensorT<T>(std::move(impl));
     }
 
 private:
+    struct Link {
+        std::weak_ptr<Node<T>> node;
+        bool tangent_has_history = false;
+    };
     Saved<T> value_;
-    std::shared_ptr<std::weak_ptr<Node<T>>> node_;
+    std::shared_ptr<Link> link_;
 };
 
 using IndexList = std::shared_ptr<const std::vector<int64_t>>;
@@ -101,19 +123,43 @@ TensorT<T> ternary_map(const TensorT<T>& a, const TensorT<T>& b, const TensorT<T
     return out;
 }
 
-// Vector-Jacobian product of a fused op under create_graph: rebuilds the op from
-// recorded primitives and differentiates that. Slower than the fused kernel but
-// only used for higher-order derivatives.
+// Vector-Jacobian product of a fused op when the backward pass is observed
+// (create_graph, a ForwardAD scope or a capture): rebuilds the op from primitives
+// and differentiates that, so every observer sees ordinary ops. compose(inputs)
+// must use the tensors it is given.
 template <class T, class F>
 Grads<T> vjp_by_composition(const TensorT<T>& g, const std::vector<TensorT<T>>& inputs, const F& compose) {
-    std::vector<TensorT<T>> wrt;
-    for (auto& t : inputs)
-        if (t.defined() && t.requires_grad()) wrt.push_back(t);
-    const auto r = grad<T>({compose()}, wrt, {g}, {.create_graph = true});
+    const bool create = GradMode::enabled();
+    EnableGrad on;
+    std::vector<TensorT<T>> in = inputs, wrt;
+    for (auto& t : in) {
+        if (!t.defined() || !t.requires_grad()) continue;
+        if (!create) {
+            // A leaf with the same data, tangent and trace entry: the inner
+            // backward pass must not walk (or release) the graph behind t.
+            auto leaf = std::make_shared<TensorImpl<T>>(*t.impl_ptr());
+            leaf->grad_fn = nullptr;
+            leaf->grad = nullptr;
+            leaf->hooks.clear();
+            t = TensorT<T>(std::move(leaf));
+        }
+        wrt.push_back(t);
+    }
+    const auto r = grad<T>({compose(in)}, wrt, {g}, {.create_graph = create});
     Grads<T> out;
     size_t k = 0;
     for (auto& t : inputs) out.push_back(t.defined() && t.requires_grad() ? r[k++] : TensorT<T>());
     return out;
+}
+
+// Tangent of a fused op: rebuilds it from primitives and lets those propagate.
+template <class T, class F>
+TensorT<T> jvp_by_composition(const F& compose) {
+    struct Resume {  // rules run with propagation paused; this one needs it
+        Resume() { set_forward_enabled(true); }
+        ~Resume() { set_forward_enabled(false); }
+    } on;
+    return tangent_of<T>(compose());
 }
 
 }  // namespace tt::detail

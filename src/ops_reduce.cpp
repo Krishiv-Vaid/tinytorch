@@ -215,6 +215,9 @@ TensorT<T> sum(const TensorT<T>& a, const std::vector<int64_t>& dims, bool keepd
     const auto mask = reduce_mask(a.dim(), dims);
     TensorT<T> out = sum_kernel(a, mask);
     if (!keepdim) out = out.view(squeezed_shape(a.shape(), mask));
+    detail::linear_rule<T>(out, a, [&](const TensorT<T>& t) { return sum(t, dims, keepdim); });
+    TT_TRACED(T, ({"sum", detail::OpCode::Sum, 0, 0, detail::make_key(dims, int(keepdim))}), ({a}), out,
+              [dims, keepdim](const auto& x) { return sum(x[0], dims, keepdim); });
     if (any_requires_grad<T>({&a})) {
         Shape in_shape = a.shape(), kd = keepdim_shape(a.shape(), mask);
         set_history<T>(out, "SumBackward", {&a}, [in_shape, kd](const TensorT<T>& g) -> Grads<T> {
@@ -268,7 +271,15 @@ static TensorT<T> extreme_dim(const TensorT<T>& a, int64_t dim, bool keepdim, bo
     std::vector<int64_t> winners;
     TensorT<T> out = extreme_along(a, dim, is_max, winners, static_cast<TensorT<T>*>(nullptr));
     if (!keepdim) out = out.squeeze(dim);
+    detail::linear_rule<T>(out, a, [&](const TensorT<T>& t) {
+        return detail::take<T>(t, std::make_shared<const std::vector<int64_t>>(winners), out.shape());
+    });
+    TT_TRACED(T, ({is_max ? "max" : "min", detail::OpCode::Other, 0, 0, detail::make_key(dim, int(keepdim))}), ({a}), out,
+              [=](const auto& x) { return extreme_dim(x[0], dim, keepdim, is_max); });
     if (any_requires_grad<T>({&a})) {
+        // The gradient goes to the positions that won, which a trace must not
+        // freeze: refuse rather than capture this input's winners as constants.
+        TT_CHECK(!detail::tracing(), "the gradient of max/min depends on data in a way graph capture does not support");
         Shape in_shape = a.shape();
         set_history<T>(out, is_max ? "MaxBackward" : "MinBackward", {&a},
                        [in_shape, w = std::make_shared<const std::vector<int64_t>>(std::move(winners))](
@@ -312,11 +323,18 @@ std::vector<int64_t> argmax_indices(const TensorT<T>& a, int64_t dim) {
 }
 
 template <class T>
+static TensorT<T> finite_or_zero(const TensorT<T>& a) {
+    TensorT<T> m = detail::unary_map(a, [](T x) { return std::isfinite(x) ? x : T(0); });
+    TT_TRACED(T, ({"finite_or_zero"}), ({a}), m, [](const auto& x) { return finite_or_zero(x[0]); });
+    return m;
+}
+
+template <class T>
 TensorT<T> logsumexp(const TensorT<T>& a, int64_t dim, bool keepdim) {
     dim = normalize_dim(dim, a.dim());
     // The shift m is a constant for autograd: d/dm of the result is exactly 0.
     TensorT<T> m = max(a.detach(), dim, true);
-    m = detail::unary_map(m, [](T x) { return std::isfinite(x) ? x : T(0); });
+    m = finite_or_zero(m);
     TensorT<T> out = add(log(sum(exp(sub(a, m)), {dim}, true)), m);
     return keepdim ? out : out.squeeze(dim);
 }
@@ -362,7 +380,7 @@ TensorT<T> cat(const std::vector<TensorT<T>>& ts, int64_t dim) {
     TensorT<T> out = TensorT<T>::empty(s);
     std::vector<int64_t> sizes;
     {
-        NoGradGuard ng;
+        detail::RawScope raw;
         int64_t off = 0;
         for (auto& t : ts) {
             const int64_t len = t.shape()[size_t(dim)];
@@ -371,6 +389,14 @@ TensorT<T> cat(const std::vector<TensorT<T>>& ts, int64_t dim) {
             off += len;
         }
     }
+    if (ForwardAD::enabled() && std::any_of(ts.begin(), ts.end(), [](auto& t) { return detail::has_tangent(t); })) {
+        std::vector<TensorT<T>> d;
+        detail::RuleScope rule;
+        for (auto& t : ts) d.push_back(detail::has_tangent(t) ? tangent_of(t) : TensorT<T>::zeros(t.shape()));
+        detail::set_tangent(out, cat(d, dim));
+    }
+    if (detail::tracing())
+        detail::traced<T>({"cat", detail::OpCode::Other, 0, 0, detail::make_key(dim)}, ts, out, [dim](const auto& x) { return cat(x, dim); });
     bool need = false;
     for (auto& t : ts) need |= t.requires_grad();
     if (need && GradMode::enabled()) {

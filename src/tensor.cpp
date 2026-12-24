@@ -1,6 +1,7 @@
 #include "tinytorch/tensor.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <iomanip>
 #include <numeric>
@@ -10,6 +11,7 @@
 #include <unordered_set>
 
 #include "instantiate.h"
+#include "op_hooks.h"
 #include "strided.h"
 #include "tinytorch/ops.h"
 #include "tinytorch/random.h"
@@ -26,6 +28,11 @@ std::shared_ptr<Storage> Storage::create(size_t nbytes) {
     return std::make_shared<Storage>(a->allocate(nbytes), nbytes, a, nullptr);
 }
 
+uint64_t Storage::next_id() {
+    static std::atomic<uint64_t> n{1};
+    return n.fetch_add(1, std::memory_order_relaxed);
+}
+
 Storage::~Storage() {
     if (alloc_) alloc_->deallocate(data_, nbytes_);
 }
@@ -37,6 +44,80 @@ thread_local bool t_grad_enabled = true;
 }
 bool GradMode::enabled() { return t_grad_enabled; }
 void GradMode::set_enabled(bool on) { t_grad_enabled = on; }
+
+// ---------------------------------------------------------------- forward mode
+
+namespace {
+thread_local uint64_t t_fwd_scope = 0;     // id of the live scope
+thread_local bool t_fwd_on = false;        // live and not inside a tangent rule
+thread_local bool t_fwd_differentiable = false;
+}  // namespace
+
+ForwardAD::ForwardAD(bool differentiable) {
+    TT_CHECK(t_fwd_scope == 0, "ForwardAD scopes cannot be nested; use hvp, hessian or tt::grad for higher derivatives");
+    static std::atomic<uint64_t> next{1};
+    t_fwd_scope = next.fetch_add(1, std::memory_order_relaxed);
+    t_fwd_on = true;
+    t_fwd_differentiable = differentiable;
+}
+ForwardAD::~ForwardAD() {
+    t_fwd_scope = 0;
+    t_fwd_on = false;
+}
+bool ForwardAD::enabled() { return t_fwd_on; }
+uint64_t ForwardAD::scope_id() { return t_fwd_scope; }
+
+template <class T>
+TensorT<T> make_dual(const TensorT<T>& primal, const TensorT<T>& tangent) {
+    TT_CHECK(ForwardAD::scope_id() != 0, "make_dual needs a live ForwardAD scope");
+    TT_CHECK(primal.shape() == tangent.shape(), "make_dual: tangent shape ", to_string(tangent.shape()), " does not match ",
+             to_string(primal.shape()));
+    TT_CHECK(!detail::has_tangent(primal), "make_dual: the primal already has a tangent");
+    // Always a new handle, so that `primal` itself stays free of the tangent.
+    TensorT<T> d = primal.unsqueeze(0).squeeze(0);
+    detail::set_tangent(d, tangent);
+    return d;
+}
+template <class T>
+TensorT<T> tangent_of(const TensorT<T>& t) {
+    return detail::has_tangent(t) ? TensorT<T>(t.impl_ptr()->tangent) : TensorT<T>();
+}
+
+namespace detail {
+
+int& trace_pause_count();  // trace.cpp
+
+RawScope::RawScope() : grad_(t_grad_enabled), fwd_(t_fwd_on), trace_pause_(trace_pause_count()) {
+    t_grad_enabled = t_fwd_on = false;
+    ++trace_pause_count();
+}
+RawScope::~RawScope() {
+    t_grad_enabled = grad_;
+    t_fwd_on = fwd_;
+    trace_pause_count() = trace_pause_;
+}
+void set_forward_enabled(bool on) { t_fwd_on = on; }
+RuleScope::RuleScope() : grad_(t_grad_enabled), fwd_(t_fwd_on) {
+    t_fwd_on = false;
+    if (!t_fwd_differentiable) t_grad_enabled = false;
+}
+RuleScope::~RuleScope() {
+    t_grad_enabled = grad_;
+    t_fwd_on = fwd_;
+}
+
+template <class T>
+TensorT<T> plus(const TensorT<T>& a, const TensorT<T>& b) {
+    if (!a.defined()) return b;
+    return b.defined() ? add(a, b) : a;
+}
+template TensorT<float> plus(const TensorT<float>&, const TensorT<float>&);
+template TensorT<double> plus(const TensorT<double>&, const TensorT<double>&);
+
+}  // namespace detail
+
+using detail::linear_rule;
+using detail::OpCode;
 
 // ---------------------------------------------------------------- nodes
 
@@ -72,6 +153,9 @@ static Edge<T> make_edge(const TensorT<T>& t) {
 template <class T>
 void set_history(TensorT<T>& out, const char* name, std::initializer_list<const TensorT<T>*> inputs,
                  BackwardFn<T> fn, bool twice) {
+    if (!twice && ForwardAD::enabled())
+        for (auto* t : inputs)
+            TT_CHECK(!detail::has_tangent(*t), name, " has no forward-mode rule, so the tangent of its input would be lost");
     auto node = std::make_shared<FunctionNode<T>>(name, std::move(fn));
     node->next.reserve(inputs.size());
     for (auto* t : inputs) node->next.push_back(make_edge(*t));
@@ -83,6 +167,9 @@ void set_history(TensorT<T>& out, const char* name, std::initializer_list<const 
 template <class T>
 void set_history(TensorT<T>& out, const char* name, const std::vector<TensorT<T>>& inputs, BackwardFn<T> fn,
                  bool twice) {
+    if (!twice && ForwardAD::enabled())
+        for (auto& t : inputs)
+            TT_CHECK(!detail::has_tangent(t), name, " has no forward-mode rule, so the tangent of its input would be lost");
     auto node = std::make_shared<FunctionNode<T>>(name, std::move(fn));
     node->next.reserve(inputs.size());
     for (auto& t : inputs) node->next.push_back(make_edge(t));
@@ -228,8 +315,8 @@ std::vector<TensorT<T>> run_engine(const std::vector<TensorT<T>>& roots, const s
             g = run_hooks(n->hooks, std::move(g));
             if (captures && capture_nodes.count(n)) captured_nodes[n] = g;
             if (!captures || needed.count(n)) {
-                TT_CHECK(!create_graph || n->twice_differentiable, n->name(),
-                         " does not support create_graph: its backward pass cannot be differentiated again");
+                TT_CHECK(!(create_graph || ForwardAD::enabled()) || n->twice_differentiable, n->name(),
+                         " does not support create_graph or forward over reverse: its backward pass cannot be differentiated again");
                 const std::vector<TensorT<T>> input_grads = n->apply(g);
                 TT_CHECK(input_grads.size() == n->next.size(), n->name(), " returned ", input_grads.size(),
                          " gradients for ", n->next.size(), " inputs");
@@ -318,6 +405,7 @@ TensorT<T> TensorT<T>::full(const Shape& shape, T value, bool requires_grad) {
     TensorT t = empty(shape);
     std::fill_n(t.data(), t.numel(), value);
     t.impl().requires_grad = requires_grad;
+    t.impl().factory_constant = true;
     return t;
 }
 
@@ -348,6 +436,7 @@ TensorT<T> TensorT<T>::arange(T start, T stop, T step) {
     const int64_t n = count > 0 ? int64_t(count) : 0;
     TensorT t = empty({n});
     for (int64_t i = 0; i < n; ++i) t.data()[i] = start + T(i) * step;
+    t.impl().factory_constant = true;
     return t;
 }
 
@@ -357,6 +446,7 @@ TensorT<T> TensorT<T>::linspace(T start, T stop, int64_t steps) {
     TensorT t = empty({steps});
     for (int64_t i = 0; i < steps; ++i)
         t.data()[i] = steps == 1 ? start : start + (stop - start) * T(i) / T(steps - 1);
+    t.impl().factory_constant = true;
     return t;
 }
 
@@ -478,7 +568,12 @@ void TensorT<T>::backward(const TensorT& grad, bool retain_graph) const {
 
 template <class T>
 TensorT<T> TensorT<T>::detach() const {
-    return make_view(shape(), strides(), offset());
+    TensorT d = make_view(shape(), strides(), offset());
+    // Same value, so the same node of a captured graph.
+    d.impl().trace_epoch = impl().trace_epoch;
+    d.impl().trace_value = impl().trace_value;
+    d.impl().factory_constant = impl().factory_constant;
+    return d;
 }
 
 template <class T>
@@ -507,6 +602,8 @@ TensorT<T> TensorT<T>::view(const Shape& new_shape) const {
     TT_CHECK(view_strides(shape(), strides(), target, st), "view ", tt::to_string(target),
              " is incompatible with the strides of this tensor; use reshape() (copies) instead");
     TensorT out = make_view(target, st, offset());
+    linear_rule<T>(out, *this, [&](const TensorT& x) { return x.reshape(target); });
+    TT_TRACED(T, ({"view", OpCode::View, 0, 0, detail::make_key(target)}), ({*this}), out, [=](const auto& in) { const TensorT& x = in[0]; return x.reshape(target); });
     if (any_requires_grad<T>({this})) {
         Shape in_shape = shape();
         set_history<T>(out, "ViewBackward", {this}, [in_shape](const TensorT& g) -> std::vector<TensorT> {
@@ -550,6 +647,8 @@ TensorT<T> TensorT<T>::transpose(int64_t d0, int64_t d1) const {
         std::swap(st[d0], st[d1]);
     }
     TensorT out = make_view(s, st, offset());
+    linear_rule<T>(out, *this, [&](const TensorT& x) { return x.transpose(d0, d1); });
+    TT_TRACED(T, ({"transpose", OpCode::View, 0, 0, detail::make_key(d0, d1)}), ({*this}), out, [=](const auto& in) { const TensorT& x = in[0]; return x.transpose(d0, d1); });
     if (any_requires_grad<T>({this}))
         set_history<T>(out, "TransposeBackward", {this}, [d0, d1](const TensorT& g) -> std::vector<TensorT> {
             return {g.transpose(d0, d1)};
@@ -571,6 +670,8 @@ TensorT<T> TensorT<T>::permute(const std::vector<int64_t>& dims) const {
         st[i] = strides()[d];
     }
     TensorT out = make_view(s, st, offset());
+    linear_rule<T>(out, *this, [&](const TensorT& x) { return x.permute(dims); });
+    TT_TRACED(T, ({"permute", OpCode::View, 0, 0, detail::make_key(dims)}), ({*this}), out, [=](const auto& in) { const TensorT& x = in[0]; return x.permute(dims); });
     if (any_requires_grad<T>({this}))
         set_history<T>(out, "PermuteBackward", {this}, [inv](const TensorT& g) -> std::vector<TensorT> {
             return {g.permute(inv)};
@@ -593,6 +694,8 @@ TensorT<T> TensorT<T>::expand(const Shape& target_in) const {
     (void)tt::numel(target);  // throws if the expanded shape has more than 2^63 - 1 elements
     if (target == shape()) return *this;
     TensorT out = make_view(target, broadcast_strides(shape(), strides(), target), offset());
+    linear_rule<T>(out, *this, [&](const TensorT& x) { return x.expand(target); });
+    TT_TRACED(T, ({"expand", OpCode::View, 0, 0, detail::make_key(target)}), ({*this}), out, [=](const auto& in) { const TensorT& x = in[0]; return x.expand(target); });
     if (any_requires_grad<T>({this})) {
         Shape in_shape = shape();
         set_history<T>(out, "ExpandBackward", {this}, [in_shape](const TensorT& g) -> std::vector<TensorT> {
@@ -611,6 +714,8 @@ TensorT<T> TensorT<T>::squeeze(int64_t d) const {
     s.erase(s.begin() + d);
     st.erase(st.begin() + d);
     TensorT out = make_view(s, st, offset());
+    linear_rule<T>(out, *this, [&](const TensorT& x) { return x.squeeze(d); });
+    TT_TRACED(T, ({"squeeze", OpCode::View, 0, 0, detail::make_key(d)}), ({*this}), out, [=](const auto& in) { const TensorT& x = in[0]; return x.squeeze(d); });
     if (any_requires_grad<T>({this}))
         set_history<T>(out, "SqueezeBackward", {this}, [d](const TensorT& g) -> std::vector<TensorT> {
             return {g.unsqueeze(d)};
@@ -635,6 +740,8 @@ TensorT<T> TensorT<T>::unsqueeze(int64_t d) const {
     s.insert(s.begin() + d, 1);
     st.insert(st.begin() + d, stride);
     TensorT out = make_view(s, st, offset());
+    linear_rule<T>(out, *this, [&](const TensorT& x) { return x.unsqueeze(d); });
+    TT_TRACED(T, ({"unsqueeze", OpCode::View, 0, 0, detail::make_key(d)}), ({*this}), out, [=](const auto& in) { const TensorT& x = in[0]; return x.unsqueeze(d); });
     if (any_requires_grad<T>({this}))
         set_history<T>(out, "UnsqueezeBackward", {this}, [d](const TensorT& g) -> std::vector<TensorT> {
             return {g.squeeze(d)};
@@ -647,7 +754,14 @@ template <class T>
 static TensorT<T> slice_adjoint(const TensorT<T>& g, const Shape& shape, int64_t d, int64_t start, int64_t end,
                                 int64_t step) {
     TensorT<T> out = TensorT<T>::zeros(shape);
-    out.slice(d, start, end, step).copy_(g.detach());
+    {
+        detail::RawScope raw;
+        out.slice(d, start, end, step).copy_(g);
+    }
+    out.impl_ptr()->factory_constant = false;
+    linear_rule<T>(out, g, [&](const TensorT<T>& x) { return slice_adjoint(x, shape, d, start, end, step); });
+    TT_TRACED(T, ({"slice_adjoint", OpCode::Other, 0, 0, detail::make_key(shape, d, start, end, step)}), ({g}), out,
+              [=](const auto& in) { return slice_adjoint(in[0], shape, d, start, end, step); });
     if (any_requires_grad<T>({&g}))
         set_history<T>(out, "SliceAdjointBackward", {&g}, [=](const TensorT<T>& gg) -> std::vector<TensorT<T>> {
             return {gg.slice(d, start, end, step)};
@@ -671,6 +785,8 @@ TensorT<T> TensorT<T>::slice(int64_t d, int64_t start, int64_t end, int64_t step
     // With at most one element the stride is never used; keep it representable.
     if (s[d] > 1) st[d] *= step;
     TensorT out = make_view(s, st, offset() + start * strides()[d]);
+    linear_rule<T>(out, *this, [&](const TensorT& x) { return x.slice(d, start, end, step); });
+    TT_TRACED(T, ({"slice", OpCode::View, 0, 0, detail::make_key(d, start, end, step)}), ({*this}), out, [=](const auto& in) { const TensorT& x = in[0]; return x.slice(d, start, end, step); });
     if (any_requires_grad<T>({this})) {
         Shape in_shape = shape();
         set_history<T>(out, "SliceBackward", {this}, [=](const TensorT& g) -> std::vector<TensorT> {
@@ -701,6 +817,8 @@ TensorT<T> TensorT<T>::select(int64_t d, int64_t index) const {
     s.erase(s.begin() + d);
     st.erase(st.begin() + d);
     TensorT out = make_view(s, st, off);
+    linear_rule<T>(out, *this, [&](const TensorT& x) { return x.select(d, index); });
+    TT_TRACED(T, ({"select", OpCode::View, 0, 0, detail::make_key(d, index)}), ({*this}), out, [=](const auto& in) { const TensorT& x = in[0]; return x.select(d, index); });
     if (any_requires_grad<T>({this})) {
         Shape in_shape = shape();
         set_history<T>(out, "SelectBackward", {this}, [=](const TensorT& g) -> std::vector<TensorT> {
@@ -719,6 +837,8 @@ template <class T>
 TensorT<T> TensorT<T>::clone() const {
     TensorT out = empty(shape());
     detail::map1<T>(shape(), out.data(), out.strides().data(), data(), strides().data(), [](T x) { return x; });
+    linear_rule<T>(out, *this, [](const TensorT& x) { return x.clone(); });
+    TT_TRACED(T, ({"clone"}), ({*this}), out, [](const auto& in) { return in[0].clone(); });
     if (any_requires_grad<T>({this}))
         set_history<T>(out, "CloneBackward", {this}, [](const TensorT& g) -> std::vector<TensorT> { return {g}; }, true);
     return out;
@@ -731,6 +851,8 @@ template <class T>
 void check_inplace(const TensorT<T>& t, const char* op) {
     TT_CHECK(!(t.requires_grad() && GradMode::enabled()), op,
              " on a tensor that requires grad; wrap it in tt::NoGradGuard");
+    TT_CHECK(!(ForwardAD::enabled() && detail::has_tangent(t)), op, " on a tensor with a tangent would leave the tangent stale");
+    TT_CHECK(!detail::tracing(), op, " cannot be captured in a graph; use an out-of-place op");
     TT_CHECK(!has_internal_overlap(t.shape(), t.strides()), op,
              " on a tensor whose elements share memory (an expanded view); clone() it first");
 }
@@ -739,6 +861,7 @@ template <class T>
 void check_source(const TensorT<T>& src, const char* op) {
     TT_CHECK(!(src.requires_grad() && GradMode::enabled()), op,
              " from a tensor that requires grad is not recorded by autograd; detach() the source or use NoGradGuard");
+    TT_CHECK(!(ForwardAD::enabled() && detail::has_tangent(src)), op, " from a tensor with a tangent would drop the tangent");
 }
 }  // namespace
 
@@ -897,6 +1020,8 @@ std::ostream& operator<<(std::ostream& os, const TensorT<T>& t) {
     template void set_history<T>(TensorT<T>&, const char*, std::initializer_list<const TensorT<T>*>,   \
                                  BackwardFn<T>, bool);                                                 \
     template void set_history<T>(TensorT<T>&, const char*, const std::vector<TensorT<T>>&, BackwardFn<T>, bool); \
+    template TensorT<T> make_dual<T>(const TensorT<T>&, const TensorT<T>&);                            \
+    template TensorT<T> tangent_of<T>(const TensorT<T>&);                                              \
     template void backward<T>(const std::vector<TensorT<T>>&, const std::vector<TensorT<T>>&, bool);   \
     template std::vector<TensorT<T>> grad<T>(const std::vector<TensorT<T>>&, const std::vector<TensorT<T>>&, \
                                              const std::vector<TensorT<T>>&, GradOptions);

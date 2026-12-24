@@ -5,6 +5,7 @@ add_executable(tinytorch_tests
   test_audit.cpp
   test_audit2.cpp
   test_autograd.cpp
+  test_forward.cpp
   test_gemm.cpp
   test_gradcheck.cpp
   test_higher_order.cpp

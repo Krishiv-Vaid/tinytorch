@@ -1,6 +1,5 @@
 // Neural-network functions with fused forward/backward kernels: softmax,
-// log_softmax, losses, dropout, layer_norm, conv2d (im2col + gemm), pooling
-// and embedding.
+// log_softmax, losses, dropout, layer_norm, pooling and embedding.
 
 #include <algorithm>
 #include <cmath>
@@ -9,7 +8,6 @@
 
 #include "instantiate.h"
 #include "ops_common.h"
-#include "tinytorch/gemm.h"
 #include "tinytorch/random.h"
 
 namespace tt {
@@ -85,12 +83,21 @@ TensorT<T> softmax_impl(const TensorT<T>& a, int64_t dim, bool log) {
             for (int64_t k = 0; k < n; ++k) y[oo + k * so] *= inv;
         }
     });
+    TT_TRACED(T, ({log ? "log_softmax" : "softmax", detail::OpCode::Other, 0, 0, detail::make_key(dim)}), ({a}), out,
+              [dim, log](const auto& in) { return softmax_impl(in[0], dim, log); });
+    auto tangent_rule = [&] {
+        detail::forward_rule<T>(out, {&a}, [&] {
+            const TensorT<T> da = tangent_of(a), p = log ? exp(out) : out;
+            const TensorT<T> centred = sub(da, sum(mul(p, da), {dim}, true));  // da - E_p[da]
+            return log ? centred : mul(p, centred);
+        });
+    };
     if (any_requires_grad<T>({&a})) {
         const detail::SavedOutput<T> sy(out);
         set_history<T>(out, log ? "LogSoftmaxBackward" : "SoftmaxBackward", {&a},
                        [sy, dim, log](const TensorT<T>& g) -> Grads<T> {
             const TensorT<T> yv = sy.get();
-            if (GradMode::enabled()) {
+            if (detail::composing()) {
                 if (log) return {sub(g, mul(exp(yv), sum(g, {dim}, true)))};
                 return {mul(yv, sub(g, sum(mul(g, yv), {dim}, true)))};
             }
@@ -114,9 +121,18 @@ TensorT<T> softmax_impl(const TensorT<T>& a, int64_t dim, bool log) {
             });
             return {gx};
         }, true);
+        tangent_rule();
         sy.attach(out);
+    } else {
+        tangent_rule();
     }
     return out;
+}
+
+template <class T>
+TensorT<T> dense(const TensorT<T>& t) {
+    detail::RawScope raw;
+    return t.contiguous();
 }
 
 void check_targets(const std::vector<int64_t>& targets, int64_t n, int64_t c) {
@@ -140,7 +156,7 @@ TensorT<T> cross_entropy(const TensorT<T>& logits, const std::vector<int64_t>& t
     const int64_t N = logits.size(0), C = logits.size(1);
     TT_CHECK(N > 0, "cross_entropy: empty batch");
     check_targets(targets, N, C);
-    const TensorT<T> x = logits.contiguous();
+    const TensorT<T> x = dense(logits);
     TensorT<T> probs = TensorT<T>::empty({N, C});
     std::vector<double> row_loss(static_cast<size_t>(N));
     detail::parallel_for(0, N, std::max<int64_t>(1, 4096 / C), [&](int64_t b, int64_t e) {
@@ -176,14 +192,19 @@ TensorT<T> cross_entropy(const TensorT<T>& logits, const std::vector<int64_t>& t
     double total = 0;
     for (double l : row_loss) total += l;
     TensorT<T> out = TensorT<T>::scalar(T(total / double(N)));
+    // Gradient of the loss with respect to the logits, from recorded ops.
+    auto slope = [targets, eps, N, C](const TensorT<T>& l) {
+        TensorT<T> q = TensorT<T>::full({N, C}, eps / T(C));
+        for (int64_t i = 0; i < N; ++i) q.data()[i * C + targets[size_t(i)]] += T(1) - eps;
+        return mul_scalar(sub(softmax(l, 1), q), T(1) / T(N));
+    };
+    detail::forward_rule<T>(out, {&logits}, [&] { return sum(mul(tangent_of(logits), slope(logits))); });
+    TT_TRACED(T, ({"cross_entropy", detail::OpCode::Other, double(eps), 0, detail::make_key(targets)}), ({logits}), out,
+              [targets, eps](const auto& i) { return cross_entropy(i[0], targets, eps); });
     if (any_requires_grad<T>({&logits})) {
         set_history<T>(out, "CrossEntropyBackward", {&logits},
-                       [probs, targets, eps, N, C, sl = Saved<T>(logits)](const TensorT<T>& g) -> Grads<T> {
-            if (GradMode::enabled()) {
-                TensorT<T> q = TensorT<T>::full({N, C}, eps / T(C));
-                for (int64_t i = 0; i < N; ++i) q.data()[i * C + targets[size_t(i)]] += T(1) - eps;
-                return {mul(mul_scalar(g, T(1) / T(N)), sub(softmax(sl.get(), 1), q))};
-            }
+                       [probs, targets, eps, N, C, slope, sl = Saved<T>(logits)](const TensorT<T>& g) -> Grads<T> {
+            if (detail::composing()) return {mul(g, slope(sl.get()))};
             // d/dlogits = (softmax - q) / N with q = (1 - eps) * onehot + eps / C.
             const T scale = g.item() / T(N);
             TensorT<T> gx = TensorT<T>::empty({N, C});
@@ -209,13 +230,16 @@ TensorT<T> nll_loss(const TensorT<T>& logp, const std::vector<int64_t>& targets)
     double total = 0;
     for (int64_t i = 0; i < N; ++i) total -= logp.at({i, targets[size_t(i)]});
     TensorT<T> out = TensorT<T>::scalar(T(total / double(N)));
-    if (any_requires_grad<T>({&logp})) {
-        set_history<T>(out, "NllLossBackward", {&logp}, [targets, N, C](const TensorT<T>& g) -> Grads<T> {
-            TensorT<T> mask = TensorT<T>::zeros({N, C});
-            for (int64_t i = 0; i < N; ++i) mask.data()[i * C + targets[size_t(i)]] = T(-1) / T(N);
-            return {mul(g, mask)};
-        }, true);
-    }
+    auto weights = [targets, N, C] {
+        TensorT<T> mask = TensorT<T>::zeros({N, C});
+        for (int64_t i = 0; i < N; ++i) mask.data()[i * C + targets[size_t(i)]] = T(-1) / T(N);
+        return mask;
+    };
+    detail::linear_rule<T>(out, logp, [&](const TensorT<T>& t) { return nll_loss(t, targets); });
+    TT_TRACED(T, ({"nll_loss", detail::OpCode::Other, 0, 0, detail::make_key(targets)}), ({logp}), out,
+              [targets](const auto& i) { return nll_loss(i[0], targets); });
+    if (any_requires_grad<T>({&logp}))
+        set_history<T>(out, "NllLossBackward", {&logp}, [weights](const TensorT<T>& g) -> Grads<T> { return {mul(g, weights())}; }, true);
     return out;
 }
 
@@ -233,15 +257,23 @@ TensorT<T> binary_cross_entropy_with_logits(const TensorT<T>& x, const TensorT<T
     const TensorT<T> l = detail::binary_map(x, t, [](T xv, T tv) {
         return std::max(xv, T(0)) - xv * tv + std::log1p(std::exp(-std::abs(xv)));
     });
-    TensorT<T> out = mean(l);
+    TensorT<T> out = TensorT<T>::empty({});
+    {
+        detail::RawScope raw;
+        out.data()[0] = mean(l).item();
+    }
+    detail::forward_rule<T>(out, {&x, &t}, [&] {
+        const TensorT<T> dx = tangent_of(x), dt = tangent_of(t);
+        return mean(detail::plus(dx.defined() ? mul(dx, sub(sigmoid(x), t)) : dx, dt.defined() ? neg(mul(dt, x)) : dt));
+    });
+    TT_TRACED(T, ({"bce_with_logits"}), ({x, t}), out, [](const auto& i) { return binary_cross_entropy_with_logits(i[0], i[1]); });
     if (any_requires_grad<T>({&x, &t})) {
         Saved<T> sx(x), st(t);
         const bool rx = x.requires_grad(), rt = t.requires_grad();
         const int64_t n = x.numel();
-        out = TensorT<T>::scalar(out.item());
         set_history<T>(out, "BCEWithLogitsBackward", {&x, &t}, [=](const TensorT<T>& g) -> Grads<T> {
             TensorT<T> gx, gt;
-            if (GradMode::enabled()) {
+            if (detail::composing()) {
                 const TensorT<T> gn = mul_scalar(g, T(1) / T(n));
                 if (rx) gx = mul(gn, sub(sigmoid(sx.get()), st.get()));
                 if (rt) gt = mul(gn, neg(sx.get()));
@@ -266,12 +298,14 @@ template <class T>
 TensorT<T> dropout(const TensorT<T>& a, T p, bool training) {
     TT_CHECK(p >= T(0) && p < T(1), "dropout: p must be in [0, 1)");
     if (!training || p == T(0)) return a;
+    TT_CHECK(!detail::tracing(), "dropout draws a new mask per call and cannot be captured in a graph; call eval() first");
     TensorT<T> mask = TensorT<T>::empty(a.shape());
     std::bernoulli_distribution keep(1.0 - double(p));
     const T scale = T(1) / (T(1) - p);
     auto& gen = generator();
     for (int64_t i = 0; i < mask.numel(); ++i) mask.data()[i] = keep(gen) ? scale : T(0);
     TensorT<T> out = detail::binary_map(a, mask, [](T x, T m) { return x * m; });
+    detail::linear_rule<T>(out, a, [&](const TensorT<T>& t) { return mul(t, mask); });
     if (any_requires_grad<T>({&a}))
         set_history<T>(out, "DropoutBackward", {&a}, [mask](const TensorT<T>& g) -> Grads<T> {
             return {mul(g, mask)};
@@ -287,13 +321,19 @@ TensorT<T> layer_norm(const TensorT<T>& x_in, const TensorT<T>& w, const TensorT
     const int64_t D = x_in.size(-1);
     if (w.defined()) TT_CHECK(w.shape() == Shape{D}, "layer_norm: weight must be [", D, "]");
     if (b.defined()) TT_CHECK(b.shape() == Shape{D}, "layer_norm: bias must be [", D, "]");
-    const TensorT<T> x = x_in.contiguous();
+    auto compose = [eps](const TensorT<T>& xx, const TensorT<T>& ww, const TensorT<T>& bb) {
+        TensorT<T> h = sub(xx, mean(xx, {-1}, true));
+        h = div(h, sqrt(add_scalar(mean(square(h), {-1}, true), eps)));
+        if (ww.defined()) h = mul(h, ww);
+        return bb.defined() ? add(h, bb) : h;
+    };
+    if (detail::tracing()) return compose(x_in, w, b);  // the compiler sees (and can fuse) the parts
+    const TensorT<T> x = dense(x_in);
     const int64_t rows = x.numel() / std::max<int64_t>(D, 1);
     TensorT<T> out = TensorT<T>::empty(x.shape());
     TensorT<T> xhat = TensorT<T>::empty(x.shape());
     std::vector<T> rstd(static_cast<size_t>(rows));
-    const TensorT<T> wc = w.defined() ? w.contiguous() : TensorT<T>();
-    const TensorT<T> bc = b.defined() ? b.contiguous() : TensorT<T>();
+    const TensorT<T> wc = w.defined() ? dense(w) : w, bc = b.defined() ? dense(b) : b;
     detail::parallel_for(0, rows, std::max<int64_t>(1, 4096 / std::max<int64_t>(D, 1)), [&](int64_t r0, int64_t r1) {
         for (int64_t r = r0; r < r1; ++r) {
             const T* xp = x.data() + r * D;
@@ -320,19 +360,15 @@ TensorT<T> layer_norm(const TensorT<T>& x_in, const TensorT<T>& w, const TensorT
                 for (int64_t k = 0; k < D; ++k) op[k] += bc.data()[k];
         }
     });
+    detail::forward_rule<T>(out, {&x_in, &w, &b}, [&] { return detail::jvp_by_composition<T>([&] { return compose(x_in, w, b); }); });
     if (any_requires_grad<T>({&x_in, &w, &b})) {
         const bool rx = x_in.requires_grad(), rw = w.defined() && w.requires_grad(), rb = b.defined() && b.requires_grad();
         Saved<T> sw(w), sxi(x_in), sb(b);
         set_history<T>(out, "LayerNormBackward", {&x_in, &w, &b},
                        [=, rstd = std::move(rstd)](const TensorT<T>& g_in) -> Grads<T> {
-            if (GradMode::enabled()) {
+            if (detail::composing()) {
                 const TensorT<T> xx = sxi.get(), ww = sw.get(), bb = sb.get();
-                return vjp_by_composition<T>(g_in, {xx, ww, bb}, [&] {
-                    TensorT<T> h = sub(xx, mean(xx, {-1}, true));
-                    h = div(h, sqrt(add_scalar(mean(square(h), {-1}, true), eps)));
-                    if (ww.defined()) h = mul(h, ww);
-                    return bb.defined() ? add(h, bb) : h;
-                });
+                return vjp_by_composition<T>(g_in, {xx, ww, bb}, [&](const auto& i) { return compose(i[0], i[1], i[2]); });
             }
             const TensorT<T> g = g_in.contiguous();
             const TensorT<T> wv = sw.get();
@@ -373,191 +409,6 @@ TensorT<T> layer_norm(const TensorT<T>& x_in, const TensorT<T>& w, const TensorT
     return out;
 }
 
-// ---------------------------------------------------------------- conv2d
-
-namespace {
-
-struct ConvGeom {
-    int64_t N, C, H, W, O, KH, KW, S, P, OH, OW;
-    int64_t ckk() const { return C * KH * KW; }
-    int64_t l() const { return OH * OW; }
-};
-
-// cols[(c, i, j), (oh, ow)] = x[c, oh*S - P + i, ow*S - P + j] (0 outside).
-template <class T>
-void im2col(const T* x, const ConvGeom& g, T* cols) {
-    const int64_t L = g.l();
-    for (int64_t c = 0; c < g.C; ++c)
-        for (int64_t i = 0; i < g.KH; ++i)
-            for (int64_t j = 0; j < g.KW; ++j) {
-                T* row = cols + ((c * g.KH + i) * g.KW + j) * L;
-                // Output columns whose input column lies inside the image.
-                const int64_t ow_lo = std::clamp<int64_t>((g.P - j + g.S - 1) / g.S, 0, g.OW);
-                const int64_t ow_hi = std::clamp<int64_t>((g.W + g.P - j + g.S - 1) / g.S, ow_lo, g.OW);
-                for (int64_t oh = 0; oh < g.OH; ++oh) {
-                    const int64_t ih = oh * g.S - g.P + i;
-                    T* r = row + oh * g.OW;
-                    if (ih < 0 || ih >= g.H) {
-                        std::fill(r, r + g.OW, T(0));
-                        continue;
-                    }
-                    const T* src = x + (c * g.H + ih) * g.W - g.P + j;
-                    std::fill(r, r + ow_lo, T(0));
-                    if (g.S == 1) std::copy(src + ow_lo, src + ow_hi, r + ow_lo);
-                    else
-                        for (int64_t ow = ow_lo; ow < ow_hi; ++ow) r[ow] = src[ow * g.S];
-                    std::fill(r + ow_hi, r + g.OW, T(0));
-                }
-            }
-}
-
-// x[c, ih, iw] += cols[...] (adjoint of im2col).
-template <class T>
-void col2im(const T* cols, const ConvGeom& g, T* x) {
-    const int64_t L = g.l();
-    for (int64_t c = 0; c < g.C; ++c)
-        for (int64_t i = 0; i < g.KH; ++i)
-            for (int64_t j = 0; j < g.KW; ++j) {
-                const T* row = cols + ((c * g.KH + i) * g.KW + j) * L;
-                const int64_t ow_lo = std::clamp<int64_t>((g.P - j + g.S - 1) / g.S, 0, g.OW);
-                const int64_t ow_hi = std::clamp<int64_t>((g.W + g.P - j + g.S - 1) / g.S, ow_lo, g.OW);
-                for (int64_t oh = 0; oh < g.OH; ++oh) {
-                    const int64_t ih = oh * g.S - g.P + i;
-                    if (ih < 0 || ih >= g.H) continue;
-                    T* dst = x + (c * g.H + ih) * g.W - g.P + j;
-                    const T* r = row + oh * g.OW;
-                    for (int64_t ow = ow_lo; ow < ow_hi; ++ow) dst[ow * g.S] += r[ow];
-                }
-            }
-}
-
-// Per-thread workspace for im2col columns.
-template <class T>
-T* cols_buffer(size_t n) {
-    struct Buf {
-        T* p = nullptr;
-        size_t cap = 0;
-        ~Buf() { aligned_free_bytes(p); }
-    };
-    thread_local Buf buf;
-    if (buf.cap < n) {
-        aligned_free_bytes(buf.p);
-        buf.p = static_cast<T*>(aligned_alloc_bytes(n * sizeof(T)));
-        buf.cap = n;
-    }
-    return buf.p;
-}
-
-}  // namespace
-
-template <class T>
-TensorT<T> conv2d(const TensorT<T>& x_in, const TensorT<T>& w_in, const TensorT<T>& bias, int64_t stride,
-                  int64_t padding) {
-    TT_CHECK(x_in.dim() == 4, "conv2d: input must be [N, C, H, W], got ", to_string(x_in.shape()));
-    TT_CHECK(w_in.dim() == 4, "conv2d: weight must be [O, C, kh, kw], got ", to_string(w_in.shape()));
-    TT_CHECK(x_in.size(1) == w_in.size(1), "conv2d: input has ", x_in.size(1), " channels, weight expects ",
-             w_in.size(1));
-    TT_CHECK(stride >= 1 && padding >= 0 && padding < (int64_t(1) << 40), "conv2d: invalid stride/padding");
-    ConvGeom g{x_in.size(0), x_in.size(1), x_in.size(2), x_in.size(3), w_in.size(0), w_in.size(2), w_in.size(3),
-               stride, padding, 0, 0};
-    g.OH = (g.H + 2 * g.P - g.KH) / g.S + 1;
-    g.OW = (g.W + 2 * g.P - g.KW) / g.S + 1;
-    // Checked on the sizes themselves: (H + 2P - KH) / S rounds -1 / 2 up to 0.
-    TT_CHECK(g.KH > 0 && g.KW > 0 && g.H + 2 * g.P >= g.KH && g.W + 2 * g.P >= g.KW,
-             "conv2d: kernel larger than padded input");
-    if (bias.defined()) TT_CHECK(bias.shape() == Shape{g.O}, "conv2d: bias must be [", g.O, "]");
-    const TensorT<T> x = x_in.contiguous(), w = w_in.contiguous();
-    const TensorT<T> bc = bias.defined() ? bias.contiguous() : TensorT<T>();
-    TensorT<T> out = TensorT<T>::empty({g.N, g.O, g.OH, g.OW});
-    const int64_t CKK = g.ckk(), L = g.l();
-
-    const bool batch_parallel = g.N >= num_threads();
-    auto forward_one = [&](int64_t n, int threads) {
-        T* cols = cols_buffer<T>(size_t(CKK * L));
-        im2col(x.data() + n * g.C * g.H * g.W, g, cols);
-        T* o = out.data() + n * g.O * L;
-        T beta = T(0);
-        if (bc.defined()) {
-            for (int64_t oc = 0; oc < g.O; ++oc) std::fill(o + oc * L, o + (oc + 1) * L, bc.data()[oc]);
-            beta = T(1);
-        }
-        gemm_threads<T>(threads, g.O, L, CKK, T(1), w.data(), CKK, 1, cols, L, 1, beta, o, L, 1);
-    };
-    if (batch_parallel) {
-        detail::parallel_for(0, g.N, 1, [&](int64_t b, int64_t e) {
-            for (int64_t n = b; n < e; ++n) forward_one(n, 1);
-        });
-    } else {
-        for (int64_t n = 0; n < g.N; ++n) forward_one(n, num_threads());
-    }
-
-    if (any_requires_grad<T>({&x_in, &w_in, &bias})) {
-        const bool rx = x_in.requires_grad(), rw = w_in.requires_grad(), rb = bias.defined() && bias.requires_grad();
-        Saved<T> sx(x), sw(w), sxi(x_in), swi(w_in), sbi(bias);
-        set_history<T>(out, "Conv2dBackward", {&x_in, &w_in, &bias}, [=](const TensorT<T>& g_in) -> Grads<T> {
-            if (GradMode::enabled()) {
-                const TensorT<T> xx = sxi.get(), ww = swi.get(), bb = sbi.get();
-                return vjp_by_composition<T>(g_in, {xx, ww, bb}, [&] {
-                    // y = W @ im2col(x), with im2col as a differentiable gather.
-                    auto idx = std::make_shared<std::vector<int64_t>>();
-                    idx->reserve(size_t(g.N * CKK * L));
-                    for (int64_t n = 0; n < g.N; ++n)
-                        for (int64_t c = 0; c < g.C; ++c)
-                            for (int64_t i = 0; i < g.KH; ++i)
-                                for (int64_t j = 0; j < g.KW; ++j)
-                                    for (int64_t oh = 0; oh < g.OH; ++oh)
-                                        for (int64_t ow = 0; ow < g.OW; ++ow) {
-                                            const int64_t h = oh * g.S - g.P + i, v = ow * g.S - g.P + j;
-                                            const bool in = h >= 0 && h < g.H && v >= 0 && v < g.W;
-                                            idx->push_back(in ? ((n * g.C + c) * g.H + h) * g.W + v : -1);
-                                        }
-                    TensorT<T> y = matmul(ww.reshape({g.O, CKK}), detail::take<T>(xx, idx, {g.N, CKK, L}));
-                    y = y.reshape({g.N, g.O, g.OH, g.OW});
-                    return bb.defined() ? add(y, bb.reshape({g.O, 1, 1})) : y;
-                });
-            }
-            const TensorT<T> go = g_in.contiguous();
-            const TensorT<T> xv = sx.get(), wv = sw.get();
-            TensorT<T> gx, gw, gb;
-            if (rx) gx = TensorT<T>::zeros({g.N, g.C, g.H, g.W});
-            const int nt = batch_parallel ? std::max(1, num_threads()) : 1;
-            std::vector<TensorT<T>> gw_parts;
-            if (rw)
-                for (int t = 0; t < nt; ++t) gw_parts.push_back(TensorT<T>::zeros({g.O, CKK}));
-            auto backward_one = [&](int64_t n, int threads, int slot) {
-                const T* gn = go.data() + n * g.O * L;
-                T* cols = cols_buffer<T>(size_t(CKK * L));
-                if (rw) {
-                    im2col(xv.data() + n * g.C * g.H * g.W, g, cols);
-                    // gW += g[n] (O x L) @ cols^T (L x CKK)
-                    gemm_threads<T>(threads, g.O, CKK, L, T(1), gn, L, 1, cols, 1, L, T(1),
-                                    gw_parts[size_t(slot)].data(), CKK, 1);
-                }
-                if (rx) {
-                    // gcols = W^T (CKK x O) @ g[n] (O x L), then scatter back to the image.
-                    gemm_threads<T>(threads, CKK, L, g.O, T(1), wv.data(), 1, CKK, gn, L, 1, T(0), cols, L, 1);
-                    col2im(cols, g, gx.data() + n * g.C * g.H * g.W);
-                }
-            };
-            if (batch_parallel) {
-                detail::parallel_parts(0, g.N, 1, [&](int64_t part, int64_t b, int64_t e) {
-                    for (int64_t n = b; n < e; ++n) backward_one(n, 1, int(part));
-                });
-            } else {
-                for (int64_t n = 0; n < g.N; ++n) backward_one(n, num_threads(), 0);
-            }
-            if (rw) {
-                gw = gw_parts[0];
-                for (size_t t = 1; t < gw_parts.size(); ++t) gw.add_(gw_parts[t]);
-                gw = gw.view({g.O, g.C, g.KH, g.KW});
-            }
-            if (rb) gb = sum(go, {0, 2, 3});
-            return {gx, gw, gb};
-        }, true);
-    }
-    return out;
-}
-
 // ---------------------------------------------------------------- pooling
 
 template <class T>
@@ -565,7 +416,7 @@ static TensorT<T> pool2d(const TensorT<T>& x_in, int64_t k, int64_t s, bool is_m
     TT_CHECK(x_in.dim() == 4, "pool2d: input must be [N, C, H, W]");
     if (s <= 0) s = k;
     TT_CHECK(k >= 1, "pool2d: kernel must be positive");
-    const TensorT<T> x = x_in.contiguous();
+    const TensorT<T> x = dense(x_in);
     const int64_t N = x.size(0), C = x.size(1), H = x.size(2), W = x.size(3);
     TT_CHECK(H >= k && W >= k, "pool2d: kernel larger than input");
     const int64_t OH = (H - k) / s + 1, OW = (W - k) / s + 1;
@@ -600,11 +451,18 @@ static TensorT<T> pool2d(const TensorT<T>& x_in, int64_t k, int64_t s, bool is_m
                 }
         }
     });
+    detail::linear_rule<T>(out, x_in, [&](const TensorT<T>& t) {
+        return is_max ? detail::take<T>(t, std::make_shared<const std::vector<int64_t>>(arg), out.shape()) : pool2d(t, k, s, false);
+    });
+    TT_TRACED(T, ({is_max ? "max_pool2d" : "avg_pool2d", detail::OpCode::Other, 0, 0, detail::make_key(k, s)}), ({x_in}), out,
+              [=](const auto& i) { return pool2d(i[0], k, s, is_max); });
     if (any_requires_grad<T>({&x_in})) {
+        TT_CHECK(!(detail::tracing() && is_max), "the gradient of max_pool2d depends on data in a way graph capture does not support; "
+                 "use avg_pool2d or a strided convolution");
         Shape in_shape = x.shape();
         set_history<T>(out, is_max ? "MaxPool2dBackward" : "AvgPool2dBackward", {&x_in},
                        [=, arg = std::move(arg)](const TensorT<T>& g_in) -> Grads<T> {
-            if (GradMode::enabled()) {
+            if (detail::composing()) {
                 // Both are linear in g: scatter it back to the inputs that were read.
                 if (is_max) return {detail::put_add(g_in, std::make_shared<const std::vector<int64_t>>(arg), in_shape)};
                 auto idx = std::make_shared<std::vector<int64_t>>();
@@ -656,10 +514,13 @@ TensorT<T> embedding(const TensorT<T>& weight, const std::vector<int64_t>& idx) 
     TT_CHECK(weight.dim() == 2, "embedding: weight must be [V, D]");
     const int64_t V = weight.size(0), D = weight.size(1), n = int64_t(idx.size());
     for (int64_t i : idx) TT_CHECK(i >= 0 && i < V, "embedding: index ", i, " out of range for ", V, " rows");
-    const TensorT<T> w = weight.contiguous();
+    const TensorT<T> w = dense(weight);
     TensorT<T> out = TensorT<T>::empty({n, D});
     for (int64_t r = 0; r < n; ++r)
         std::copy_n(w.data() + idx[size_t(r)] * D, D, out.data() + r * D);
+    detail::linear_rule<T>(out, weight, [&](const TensorT<T>& t) { return embedding(t, idx); });
+    TT_TRACED(T, ({"embedding", detail::OpCode::Other, 0, 0, detail::make_key(idx)}), ({weight}), out,
+              [idx](const auto& i) { return embedding(i[0], idx); });
     if (any_requires_grad<T>({&weight}))
         set_history<T>(out, "EmbeddingBackward", {&weight}, [idx, V](const TensorT<T>& g) -> Grads<T> {
             return {index_add_rows(g, idx, V)};
@@ -672,13 +533,17 @@ TensorT<T> index_add_rows(const TensorT<T>& src, const std::vector<int64_t>& idx
     TT_CHECK(src.dim() == 2 && src.size(0) == int64_t(idx.size()), "index_add_rows: src must be [indices, D]");
     for (int64_t i : idx) TT_CHECK(i >= 0 && i < rows, "index_add_rows: index ", i, " out of range for ", rows, " rows");
     const int64_t D = src.size(1);
-    const TensorT<T> g = src.contiguous();
+    const TensorT<T> g = dense(src);
     TensorT<T> out = TensorT<T>::zeros({rows, D});
     for (size_t r = 0; r < idx.size(); ++r) {
         T* dst = out.data() + idx[r] * D;
         const T* sp = g.data() + int64_t(r) * D;
         for (int64_t k = 0; k < D; ++k) dst[k] += sp[k];
     }
+    out.impl_ptr()->factory_constant = false;
+    detail::linear_rule<T>(out, src, [&](const TensorT<T>& t) { return index_add_rows(t, idx, rows); });
+    TT_TRACED(T, ({"index_add_rows", detail::OpCode::Other, 0, 0, detail::make_key(idx, rows)}), ({src}), out,
+              [idx, rows](const auto& i) { return index_add_rows(i[0], idx, rows); });
     if (any_requires_grad<T>({&src}))
         set_history<T>(out, "IndexAddRowsBackward", {&src}, [idx](const TensorT<T>& gg) -> Grads<T> {
             return {embedding(gg, idx)};
@@ -695,7 +560,6 @@ TensorT<T> index_add_rows(const TensorT<T>& src, const std::vector<int64_t>& idx
     template TensorT<T> binary_cross_entropy_with_logits(const TensorT<T>&, const TensorT<T>&);       \
     template TensorT<T> dropout(const TensorT<T>&, T, bool);                                          \
     template TensorT<T> layer_norm(const TensorT<T>&, const TensorT<T>&, const TensorT<T>&, T);       \
-    template TensorT<T> conv2d(const TensorT<T>&, const TensorT<T>&, const TensorT<T>&, int64_t, int64_t); \
     template TensorT<T> max_pool2d(const TensorT<T>&, int64_t, int64_t);                              \
     template TensorT<T> avg_pool2d(const TensorT<T>&, int64_t, int64_t);                              \
     template TensorT<T> embedding(const TensorT<T>&, const std::vector<int64_t>&);                    \

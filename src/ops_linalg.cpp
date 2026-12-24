@@ -68,13 +68,18 @@ TensorT<T> matmul(const TensorT<T>& a, const TensorT<T>& b) {
         return r;
     }
     TensorT<T> out = matmul_forward(a, b);
+    detail::forward_rule<T>(out, {&a, &b}, [&] {
+        const TensorT<T> da = tangent_of(a), db = tangent_of(b);
+        return detail::plus(da.defined() ? matmul(da, b) : da, db.defined() ? matmul(a, db) : db);
+    });
+    TT_TRACED(T, ({"matmul"}), ({a, b}), out, [](const auto& x) { return matmul(x[0], x[1]); });
     if (any_requires_grad<T>({&a, &b})) {
         const bool ra = a.requires_grad(), rb = b.requires_grad();
         Saved<T> sa(rb ? a : TensorT<T>()), sb(ra ? b : TensorT<T>());
         Shape sha = a.shape(), shb = b.shape();
         set_history<T>(out, "MatmulBackward", {&a, &b}, [=](const TensorT<T>& g) -> Grads<T> {
             TensorT<T> ga, gb;
-            if (GradMode::enabled()) {
+            if (detail::composing()) {
                 if (ra) ga = sum_to(matmul(g, sb.get().mT()), sha);
                 if (rb) gb = sum_to(matmul(sa.get().mT(), g), shb);
                 return {ga, gb};
@@ -110,12 +115,20 @@ TensorT<T> linear(const TensorT<T>& x, const TensorT<T>& w, const TensorT<T>& bi
     }
     gemm<T>(n, outf, in, T(1), x.data(), x.strides()[0], x.strides()[1], w.data(), w.strides()[1], w.strides()[0],
             beta, out.data(), outf, 1);
+    detail::forward_rule<T>(out, {&x, &w, &bias}, [&] {
+        const TensorT<T> dx = tangent_of(x), dw = tangent_of(w);
+        return detail::plus(detail::plus(dx.defined() ? linear(dx, w) : dx, dw.defined() ? linear(x, dw) : dw), tangent_of(bias));
+    });
+    if (detail::tracing()) {
+        if (bias.defined()) detail::traced<T>({"linear"}, {x, w, bias}, out, [](const auto& i) { return linear(i[0], i[1], i[2]); });
+        else detail::traced<T>({"linear"}, {x, w}, out, [](const auto& i) { return linear(i[0], i[1]); });
+    }
     if (any_requires_grad<T>({&x, &w, &bias})) {
         const bool rx = x.requires_grad(), rw = w.requires_grad(), rb = bias.defined() && bias.requires_grad();
         Saved<T> sx(rw ? x : TensorT<T>()), sw(rx ? w : TensorT<T>());
         set_history<T>(out, "LinearBackward", {&x, &w, &bias}, [=](const TensorT<T>& g) -> Grads<T> {
             TensorT<T> gx, gw, gb;
-            if (GradMode::enabled()) {
+            if (detail::composing()) {
                 if (rx) gx = matmul(g, sw.get());
                 if (rw) gw = matmul(g.mT(), sx.get());
                 if (rb) gb = sum(g, {0});

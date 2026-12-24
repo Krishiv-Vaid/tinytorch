@@ -18,18 +18,32 @@ using TensorFn = std::function<TensorT<T>(const TensorT<T>&)>;
 template <class T>
 std::pair<TensorT<T>, TensorT<T>> vjp(const TensorFn<T>& f, const TensorT<T>& x, const TensorT<T>& v);
 
-// (f(x), J v): forward-mode product. Computed as the derivative of u -> u^T J
-// (two reverse passes), so it needs every op in f to be twice differentiable.
+// (f(x), J v): native forward mode. One pass, no graph, and memory for one
+// tangent per live value.
 template <class T>
 std::pair<TensorT<T>, TensorT<T>> jvp(const TensorFn<T>& f, const TensorT<T>& x, const TensorT<T>& v);
 
-// (f(x), H v) for scalar f, without forming H.
+// The same product as the derivative of u -> u^T J (two reverse passes). Slower;
+// kept as an independent check of the forward rules.
 template <class T>
-std::pair<TensorT<T>, TensorT<T>> hvp(const TensorFn<T>& f, const TensorT<T>& x, const TensorT<T>& v);
+std::pair<TensorT<T>, TensorT<T>> jvp_by_double_vjp(const TensorFn<T>& f, const TensorT<T>& x, const TensorT<T>& v);
+
+// (f(x), H v) for scalar f, without forming H. ForwardOverReverse propagates the
+// tangent v through one forward and one backward pass; ReverseOverReverse
+// differentiates the recorded gradient. Same result, different cost and memory.
+enum class HvpMode { ForwardOverReverse, ReverseOverReverse };
+template <class T>
+std::pair<TensorT<T>, TensorT<T>> hvp(const TensorFn<T>& f, const TensorT<T>& x, const TensorT<T>& v,
+                                      HvpMode mode = HvpMode::ForwardOverReverse);
 
 // Shape f(x).shape + x.shape; one backward pass per output element.
 template <class T>
 TensorT<T> jacobian(const TensorFn<T>& f, const TensorT<T>& x);
+
+// The same matrix from one forward pass per input element: cheaper when f has
+// more outputs than inputs.
+template <class T>
+TensorT<T> jacobian_forward(const TensorFn<T>& f, const TensorT<T>& x);
 
 // Shape x.shape + x.shape for scalar f; one backward pass per input element.
 template <class T>

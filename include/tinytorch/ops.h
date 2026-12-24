@@ -4,6 +4,7 @@
 // NumPy rules; their gradients are summed back to each input's shape.
 // All functions are instantiated for TensorT<float> and TensorT<double>.
 
+#include <array>
 #include <cstdint>
 #include <type_traits>
 #include <string>
@@ -92,6 +93,19 @@ template <class T> TensorT<T> layer_norm(const TensorT<T>& x, const TensorT<T>& 
 template <class T> TensorT<T> rms_norm(const TensorT<T>& x, const TensorT<T>& weight, T eps = T(1e-6));
 // x [N, C, H, W], weight [O, C, kh, kw], bias [O] (optional).
 template <class T> TensorT<T> conv2d(const TensorT<T>& x, const TensorT<T>& weight, const TensorT<T>& bias = {}, int64_t stride = 1, int64_t padding = 0);
+struct Conv2dOptions {
+    std::array<int64_t, 2> stride{1, 1}, padding{0, 0}, dilation{1, 1};  // {height, width}
+    int64_t groups = 1;  // weight is [O, C / groups, kh, kw]; groups == C is a depthwise convolution
+};
+template <class T> TensorT<T> conv2d(const TensorT<T>& x, const TensorT<T>& weight, const TensorT<T>& bias, const Conv2dOptions& opt);
+// The adjoints of conv2d in its input (of shape x_shape) and in its weight; y has the
+// shape of a conv2d output. Differentiable to any order: see ops_conv.cpp.
+template <class T> TensorT<T> conv2d_input_grad(const TensorT<T>& y, const TensorT<T>& weight, const Shape& x_shape, const Conv2dOptions& opt = {});
+template <class T> TensorT<T> conv2d_weight_grad(const TensorT<T>& x, const TensorT<T>& y, const Shape& weight_shape, const Conv2dOptions& opt = {});
+// Transposed convolution; weight is [in, out / groups, kh, kw] as in PyTorch.
+template <class T> TensorT<T> conv_transpose2d(const TensorT<T>& x, const TensorT<T>& weight, const TensorT<T>& bias = {}, const Conv2dOptions& opt = {}, std::array<int64_t, 2> output_padding = {0, 0});
+// x [N, C, L], weight [O, C / groups, k].
+template <class T> TensorT<T> conv1d(const TensorT<T>& x, const TensorT<T>& weight, const TensorT<T>& bias = {}, int64_t stride = 1, int64_t padding = 0, int64_t dilation = 1, int64_t groups = 1);
 template <class T> TensorT<T> max_pool2d(const TensorT<T>& x, int64_t kernel, int64_t stride = 0);
 template <class T> TensorT<T> avg_pool2d(const TensorT<T>& x, int64_t kernel, int64_t stride = 0);
 // Rows of weight [V, D] for each index; result is [indices.size(), D].

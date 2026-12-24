@@ -16,10 +16,17 @@ namespace tt {
 
 namespace detail {
 
+// Dense copy (or alias) of a tensor's values, invisible to autograd, tangents and traces.
+template <class T>
+static TensorT<T> raw_contiguous(const TensorT<T>& a) {
+    RawScope raw;
+    return a.detach().contiguous();
+}
+
 template <class T>
 TensorT<T> take(const TensorT<T>& a, const IndexList& idx, const Shape& out_shape) {
     TT_CHECK(numel(out_shape) == int64_t(idx->size()), "take: index count does not match the output shape");
-    const TensorT<T> c = a.detach().contiguous();
+    const TensorT<T> c = raw_contiguous(a);
     TensorT<T> out = TensorT<T>::empty(out_shape);
     const T* src = c.data();
     T* dst = out.data();
@@ -27,6 +34,9 @@ TensorT<T> take(const TensorT<T>& a, const IndexList& idx, const Shape& out_shap
     parallel_for(0, int64_t(idx->size()), 1 << 15, [&](int64_t b, int64_t e) {
         for (int64_t i = b; i < e; ++i) dst[i] = ix[i] < 0 ? T(0) : src[ix[i]];
     });
+    linear_rule<T>(out, a, [&](const TensorT<T>& t) { return take(t, idx, out_shape); });
+    TT_TRACED(T, ({"take", OpCode::Other, 0, 0, make_key(idx.get(), out_shape)}), ({a}), out,
+              [idx, out_shape](const auto& x) { return take(x[0], idx, out_shape); });
     if (any_requires_grad<T>({&a})) {
         Shape in = a.shape();
         set_history<T>(out, "TakeBackward", {&a},
@@ -38,10 +48,14 @@ TensorT<T> take(const TensorT<T>& a, const IndexList& idx, const Shape& out_shap
 template <class T>
 TensorT<T> put_add(const TensorT<T>& g, const IndexList& idx, const Shape& shape) {
     TT_CHECK(g.numel() == int64_t(idx->size()), "put_add: index count does not match the source");
-    const TensorT<T> c = g.detach().contiguous();
+    const TensorT<T> c = raw_contiguous(g);
     TensorT<T> out = TensorT<T>::zeros(shape);
     for (size_t i = 0; i < idx->size(); ++i)
         if ((*idx)[i] >= 0) out.data()[(*idx)[i]] += c.data()[i];
+    out.impl_ptr()->factory_constant = false;
+    linear_rule<T>(out, g, [&](const TensorT<T>& t) { return put_add(t, idx, shape); });
+    TT_TRACED(T, ({"put_add", OpCode::Other, 0, 0, make_key(idx.get(), shape)}), ({g}), out,
+              [idx, shape](const auto& x) { return put_add(x[0], idx, shape); });
     if (any_requires_grad<T>({&g})) {
         Shape gs = g.shape();
         set_history<T>(out, "PutAddBackward", {&g},
@@ -120,6 +134,7 @@ TensorT<T> index_select(const TensorT<T>& a, int64_t dim, const std::vector<int6
 template <class T>
 TensorT<T> masked_select(const TensorT<T>& a, const TensorT<T>& mask) {
     TT_CHECK(a.shape() == mask.shape(), "masked_select: shapes ", to_string(a.shape()), " and ", to_string(mask.shape()));
+    TT_CHECK(!detail::tracing(), "masked_select has a data-dependent shape and cannot be captured in a graph");
     auto pos = std::make_shared<std::vector<int64_t>>();
     const auto m = mask.to_vector();
     for (size_t i = 0; i < m.size(); ++i)
@@ -196,7 +211,7 @@ TensorT<T> repeat(const TensorT<T>& a, const std::vector<int64_t>& reps) {
 
 template <class T>
 static TensorT<T> cumsum_dir(const TensorT<T>& a, int64_t dim, bool reverse) {
-    const TensorT<T> c = a.detach().contiguous();
+    const TensorT<T> c = detail::raw_contiguous(a);
     TensorT<T> out = TensorT<T>::empty(a.shape());
     const int64_t n = a.size(dim), st = out.strides()[size_t(dim)];
     const int64_t outer = n ? a.numel() / (n * st) : 0;
@@ -210,6 +225,9 @@ static TensorT<T> cumsum_dir(const TensorT<T>& a, int64_t dim, bool reverse) {
                 out.data()[p] = T(acc);
             }
         }
+    detail::linear_rule<T>(out, a, [&](const TensorT<T>& t) { return cumsum_dir(t, dim, reverse); });
+    TT_TRACED(T, ({"cumsum", detail::OpCode::Other, 0, 0, detail::make_key(dim, int(reverse))}), ({a}), out,
+              [=](const auto& x) { return cumsum_dir(x[0], dim, reverse); });
     if (any_requires_grad<T>({&a}))
         set_history<T>(out, "CumsumBackward", {&a}, [dim, reverse](const TensorT<T>& g) -> detail::Grads<T> {
             return {cumsum_dir(g, dim, !reverse)};
@@ -240,10 +258,11 @@ TensorT<T> triu(const TensorT<T>& a, int64_t d) { return triangle(a, d, false); 
 template <class T>
 static SortResult<T> sorted(const TensorT<T>& a, int64_t k, int64_t dim, bool desc) {
     TT_CHECK(a.dim() > 0, "sort: zero-dimensional input");
+    TT_CHECK(!detail::tracing(), "sort/topk choose indices from data and cannot be captured in a graph");
     dim = normalize_dim(dim, a.dim());
     const int64_t n = a.size(dim);
     TT_CHECK(k >= 0 && k <= n, "topk: k = ", k, " for a dimension of size ", n);
-    const TensorT<T> c = a.detach().contiguous();
+    const TensorT<T> c = detail::raw_contiguous(a);
     const int64_t st = c.strides()[size_t(dim)];
     Shape os = a.shape();
     os[size_t(dim)] = k;

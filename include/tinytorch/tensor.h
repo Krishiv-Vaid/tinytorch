@@ -50,6 +50,26 @@ private:
     bool prev_;
 };
 
+// ---------------------------------------------------------------- forward mode
+
+// While alive on this thread, tensors made by make_dual carry a tangent and every
+// built-in op propagates it (native forward-mode differentiation, no graph).
+// Tangents die with the scope. Scopes do not nest: two live perturbations need
+// separate tags, and refusing is better than mixing them up.
+//
+// `differentiable` records the tangent computation when grad mode is on, so
+// tangents can themselves be backpropagated (reverse over forward).
+class ForwardAD {
+public:
+    explicit ForwardAD(bool differentiable = false);
+    ~ForwardAD();
+    ForwardAD(const ForwardAD&) = delete;
+    ForwardAD& operator=(const ForwardAD&) = delete;
+
+    static bool enabled();         // a scope is alive and not paused by a tangent rule
+    static uint64_t scope_id();    // 0 outside any scope
+};
+
 // ---------------------------------------------------------------- impl
 
 // Called with a gradient on its way to a tensor; a defined return value replaces it.
@@ -66,6 +86,10 @@ struct TensorImpl {
     std::shared_ptr<TensorImpl> grad;     // accumulated gradient (leaves)
     std::shared_ptr<Node<T>> grad_fn;     // creator (non-leaves)
     std::vector<GradHook<T>> hooks;       // leaves only; other tensors keep them on grad_fn
+    std::shared_ptr<TensorImpl> tangent;  // forward mode; valid while scope tangent_scope is alive
+    uint64_t tangent_scope = 0;
+    uint64_t trace_epoch = 0, trace_value = 0;  // graph capture: which value of which trace this is
+    bool factory_constant = false;              // made by zeros/ones/full/...: a constant to a trace
 
     T* data() const { return reinterpret_cast<T*>(storage->data()) + offset; }
 };
@@ -277,6 +301,13 @@ private:
 
 template <class T>
 std::ostream& operator<<(std::ostream& os, const TensorT<T>& t);
+
+// An alias of `primal` (with its autograd history) that carries `tangent`.
+template <class T>
+TensorT<T> make_dual(const TensorT<T>& primal, const TensorT<T>& tangent);
+// Tangent of t in the current ForwardAD scope; undefined means zero.
+template <class T>
+TensorT<T> tangent_of(const TensorT<T>& t);
 
 // ---------------------------------------------------------------- recording helpers
 
