@@ -77,7 +77,7 @@ at once. A compiler that fuses for speed should reschedule afterwards.
   because two captures of the same function listed the ops in different orders. The
   cause was a real defect in the autograd engine (docs/audit.md, B13). No result table
   of that run was looked at. The data here come from one binary built after the fix
-  (commit `8dab810`).
+  (commit `09b62d6`).
 - The exact search is seeded with a beam of width 8. In several unsolved graphs the
   separate beam of width 32 found a better order than the search returned, so gaps
   are reported against the best order from any method. This was decided after seeing the data.

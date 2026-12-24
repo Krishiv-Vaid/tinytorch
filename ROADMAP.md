@@ -60,7 +60,7 @@ gaps listed · **not started** · **blocked** = needs something this machine lac
 | Profiler, Chrome trace export | partial | for compiled programs; eager ops are not profiled |
 | Benchmarks with statistics and environment record | done | median, min, max, p95, CSV output |
 | CMake package (`find_package(TinyTorch)`) | done | checked with a separate consumer project |
-| CI: gcc, clang, ASan+UBSan, TSan, no-OpenMP, arm64, Python | done | all seven jobs passed on commit `7693198` |
+| CI: gcc, clang, ASan+UBSan, TSan, no-OpenMP, arm64, Python | done | all seven jobs passed on commit `1a3e475` |
 
 ## Verification record
 

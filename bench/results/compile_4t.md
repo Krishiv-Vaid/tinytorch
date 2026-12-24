@@ -3,7 +3,7 @@ Compiled programs against eager execution, 4 threads. Median of 40 interleaved r
 - CPU: Intel(R) Xeon(R) Processor @ 2.10GHz (4 logical CPUs; per-core L1 48K, L2 2048K, L3 266240K)
 - OS: Linux 6.18.44-fc-v5705 x86_64
 - Compiler: 13.3.0, flags: -O3 -DNDEBUG (Release)
-- TinyTorch 1.2.0, commit 24f3be8, GEMM kernel avx512f 14x32
+- TinyTorch 1.2.0, commit 04523b4, GEMM kernel avx512f 14x32
 - Threads available: 4
 
 Memory is what a call needs beyond its inputs: for compiled programs the arena, which they keep, plus the outputs.
