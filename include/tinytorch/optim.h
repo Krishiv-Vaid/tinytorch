@@ -4,8 +4,12 @@
 // state is allocated outside any ArenaScope so it survives across steps.
 
 #include <cstdint>
+#include <limits>
+#include <string>
+#include <utility>
 #include <vector>
 
+#include "tinytorch/nn.h"
 #include "tinytorch/tensor.h"
 
 namespace tt::optim {
@@ -22,7 +26,14 @@ public:
     const std::vector<Tensor>& params() const { return params_; }
     int64_t steps() const { return steps_; }
 
+    // Everything besides the parameters that the next step() depends on: state
+    // tensors, the step count and the learning rate. Names carry the parameter's index.
+    std::vector<std::pair<std::string, Tensor>> state() const;
+    void load_state(const std::vector<std::pair<std::string, Tensor>>& state);
+
 protected:
+    // Per-parameter state slots of the concrete optimizer (undefined until first used).
+    virtual std::vector<std::pair<std::string, std::vector<Tensor>*>> slots() { return {}; }
     std::vector<Tensor> params_;
     double lr_;
     int64_t steps_ = 0;
@@ -42,6 +53,7 @@ public:
     void step() override;
 
 private:
+    std::vector<std::pair<std::string, std::vector<Tensor>*>> slots() override { return {{"velocity", &velocity_}}; }
     SGDOptions opt_;
     std::vector<Tensor> velocity_;
 };
@@ -64,6 +76,7 @@ protected:
     Adam(std::vector<Tensor> params, AdamOptions opt, bool decoupled);
 
 private:
+    std::vector<std::pair<std::string, std::vector<Tensor>*>> slots() override { return {{"m", &m_}, {"v", &v_}, {"vmax", &vmax_}}; }
     AdamOptions opt_;
     bool decoupled_;
     std::vector<Tensor> m_, v_, vmax_;
@@ -73,6 +86,74 @@ private:
 class AdamW : public Adam {
 public:
     AdamW(std::vector<Tensor> params, AdamOptions opt = {.weight_decay = 0.01});
+};
+
+struct RMSpropOptions {
+    double lr = 0.01;
+    double alpha = 0.99;
+    double eps = 1e-8;
+    double weight_decay = 0.0;
+    double momentum = 0.0;
+    bool centered = false;  // divide by the standard deviation instead of the root mean square
+};
+class RMSprop : public Optimizer {
+public:
+    RMSprop(std::vector<Tensor> params, RMSpropOptions opt = {});
+    void step() override;
+
+private:
+    std::vector<std::pair<std::string, std::vector<Tensor>*>> slots() override { return {{"sq", &sq_}, {"avg", &avg_}, {"velocity", &velocity_}}; }
+    RMSpropOptions opt_;
+    std::vector<Tensor> sq_, avg_, velocity_;
+};
+
+struct AdagradOptions {
+    double lr = 0.01;
+    double lr_decay = 0.0;
+    double eps = 1e-10;
+    double weight_decay = 0.0;
+    double initial_accumulator = 0.0;
+};
+class Adagrad : public Optimizer {
+public:
+    Adagrad(std::vector<Tensor> params, AdagradOptions opt = {});
+    void step() override;
+
+private:
+    std::vector<std::pair<std::string, std::vector<Tensor>*>> slots() override { return {{"sum", &sum_}}; }
+    AdagradOptions opt_;
+    std::vector<Tensor> sum_;
+};
+
+// Sign of an interpolated momentum, decoupled weight decay (Chen et al., 2023).
+struct LionOptions {
+    double lr = 1e-4;
+    double beta1 = 0.9;
+    double beta2 = 0.99;
+    double weight_decay = 0.0;
+};
+class Lion : public Optimizer {
+public:
+    Lion(std::vector<Tensor> params, LionOptions opt = {});
+    void step() override;
+
+private:
+    std::vector<std::pair<std::string, std::vector<Tensor>*>> slots() override { return {{"m", &m_}}; }
+    LionOptions opt_;
+    std::vector<Tensor> m_;
+};
+
+// Exponential moving average of parameters, for evaluation.
+class EMA {
+public:
+    EMA(std::vector<Tensor> params, double decay);
+    void update();  // average = decay * average + (1 - decay) * parameter
+    void swap();    // exchanges parameters and averages; call again to undo
+    const std::vector<Tensor>& averages() const { return avg_; }
+
+private:
+    std::vector<Tensor> params_, avg_;
+    double decay_;
 };
 
 // Scales all gradients so their global L2 norm is at most max_norm; returns
@@ -127,5 +208,27 @@ private:
     double eta_min_;
     int64_t warmup_;
 };
+
+// Multiplies the learning rate by `factor` once `metric` has failed to improve by
+// the relative threshold for more than `patience` calls in a row.
+class PlateauLR {
+public:
+    PlateauLR(Optimizer& opt, double factor = 0.1, int64_t patience = 10, double threshold = 1e-4, double min_lr = 0.0)
+        : opt_(opt), factor_(factor), threshold_(threshold), min_lr_(min_lr), patience_(patience) {}
+    void step(double metric);
+
+private:
+    Optimizer& opt_;
+    double factor_, threshold_, min_lr_, best_ = std::numeric_limits<double>::infinity();
+    int64_t patience_, bad_ = 0;
+};
+
+// ---------------------------------------------------------------- resuming
+
+// Model, optimizer and the global random generator in one file. Training resumed
+// from it repeats the uninterrupted run bit for bit (given the same data order and
+// thread count).
+void save_checkpoint(const std::string& path, const nn::Module& model, const Optimizer& opt);
+void load_checkpoint(const std::string& path, nn::Module& model, Optimizer& opt);
 
 }  // namespace tt::optim

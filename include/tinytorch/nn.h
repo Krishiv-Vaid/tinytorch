@@ -3,6 +3,7 @@
 // Modules hold float tensors; every op they use also works on TensorD, which
 // is how layer gradients are verified in double precision.
 
+#include <array>
 #include <cstdint>
 #include <iosfwd>
 #include <memory>
@@ -27,6 +28,9 @@ public:
     std::vector<std::pair<std::string, Tensor>> named_parameters() const;
     std::vector<Tensor> parameters() const;
     int64_t num_parameters() const;
+    // State that training updates but optimizers do not (running statistics).
+    // Saved and loaded together with the parameters.
+    std::vector<std::pair<std::string, Tensor>> named_buffers() const;
 
     void train(bool on = true);
     void eval() { train(false); }
@@ -38,13 +42,16 @@ public:
     // Indented tree of modules with parameter counts.
     std::string summary() const;
 
-    // Binary state dict: every named parameter with its shape. load() requires
+    // Binary state dict: every named parameter and buffer. load() requires
     // the same names and shapes.
     void save(const std::string& path) const;
+    std::vector<std::pair<std::string, Tensor>> named_state() const;  // what save() writes
+    void load_state(const std::vector<std::pair<std::string, Tensor>>& state);
     void load(const std::string& path);
 
 protected:
     Tensor register_parameter(std::string name, Tensor t);
+    Tensor register_buffer(std::string name, Tensor t);
     template <class M>
     std::shared_ptr<M> register_module(std::string name, std::shared_ptr<M> m) {
         children_.emplace_back(std::move(name), m);
@@ -53,15 +60,20 @@ protected:
     const std::vector<std::pair<std::string, std::shared_ptr<Module>>>& children() const { return children_; }
 
 private:
-    void collect(const std::string& prefix, std::vector<std::pair<std::string, Tensor>>& out) const;
+    void collect(const std::string& prefix, bool buffers, std::vector<std::pair<std::string, Tensor>>& out) const;
     void summarize(std::ostream& os, const std::string& label, int depth) const;
 
-    std::vector<std::pair<std::string, Tensor>> params_;
+    std::vector<std::pair<std::string, Tensor>> params_, buffers_;
     std::vector<std::pair<std::string, std::shared_ptr<Module>>> children_;
     bool training_ = true;
 };
 
 using ModulePtr = std::shared_ptr<Module>;
+
+// Named tensors in one file (the format of Module::save). Written to a temporary
+// file and renamed, so a crash cannot leave a truncated file under `path`.
+void save_tensors(const std::string& path, const std::vector<std::pair<std::string, Tensor>>& tensors);
+std::vector<std::pair<std::string, Tensor>> load_tensors(const std::string& path);
 
 // While alive, the module's parameters() hold `values` (same shapes, fresh leaves
 // that require grad) instead of their own data. Turns a module into a function of
@@ -124,11 +136,87 @@ class Conv2d : public Module {
 public:
     Conv2d(int64_t in_channels, int64_t out_channels, int64_t kernel, int64_t stride = 1, int64_t padding = 0,
            bool bias = true);
+    Conv2d(int64_t in_channels, int64_t out_channels, std::array<int64_t, 2> kernel, const Conv2dOptions& opt, bool bias = true);
     Tensor forward(const Tensor& x) override;
     std::string name() const override;
-    Tensor weight, bias;  // weight [O, C, k, k], bias [O]
+    Tensor weight, bias;  // weight [O, C / groups, kh, kw], bias [O]
 private:
-    int64_t in_, out_, k_, stride_, padding_;
+    int64_t in_, out_;
+    std::array<int64_t, 2> k_;
+    Conv2dOptions opt_;
+};
+
+class ConvTranspose2d : public Module {
+public:
+    ConvTranspose2d(int64_t in_channels, int64_t out_channels, std::array<int64_t, 2> kernel, const Conv2dOptions& opt = {},
+                    std::array<int64_t, 2> output_padding = {0, 0}, bool bias = true);
+    Tensor forward(const Tensor& x) override { return conv_transpose2d(x, weight, bias, opt_, output_padding_); }
+    std::string name() const override;
+    Tensor weight, bias;  // weight [in, out / groups, kh, kw]
+private:
+    Conv2dOptions opt_;
+    std::array<int64_t, 2> output_padding_;
+};
+
+class Conv1d : public Module {
+public:
+    Conv1d(int64_t in_channels, int64_t out_channels, int64_t kernel, int64_t stride = 1, int64_t padding = 0, int64_t dilation = 1,
+           int64_t groups = 1, bool bias = true);
+    Tensor forward(const Tensor& x) override { return conv1d(x, weight, bias, stride_, padding_, dilation_, groups_); }
+    std::string name() const override;
+    Tensor weight, bias;  // weight [O, C / groups, k]
+private:
+    int64_t stride_, padding_, dilation_, groups_;
+};
+
+// Batch normalisation over every dim but the channel dim 1; x is [N, C, ...].
+// Training uses batch statistics and updates the running ones (unbiased variance);
+// evaluation uses the running ones.
+class BatchNorm : public Module {
+public:
+    explicit BatchNorm(int64_t channels, float eps = 1e-5f, float momentum = 0.1f);
+    Tensor forward(const Tensor& x) override;
+    std::string name() const override;
+    Tensor weight, bias, running_mean, running_var;
+private:
+    int64_t c_;
+    float eps_, momentum_;
+};
+
+// Normalises each sample over groups of channels; groups == channels is instance
+// norm (with affine parameters), groups == 1 is layer norm over [C, ...].
+class GroupNorm : public Module {
+public:
+    GroupNorm(int64_t groups, int64_t channels, float eps = 1e-5f);
+    Tensor forward(const Tensor& x) override;
+    std::string name() const override;
+    Tensor weight, bias;
+private:
+    int64_t g_, c_;
+    float eps_;
+};
+
+// Recurrent layers over [T, N, input]; the equations and parameter layout of
+// torch.nn.{RNN,GRU,LSTM} (weight_ih, weight_hh, bias_ih, bias_hh per layer).
+enum class RnnKind { Tanh, GRU, LSTM };
+class Recurrent : public Module {
+public:
+    Recurrent(RnnKind kind, int64_t input, int64_t hidden, int64_t layers = 1);
+    // state: one [N, hidden] tensor per layer, followed by the cell states for an
+    // LSTM; empty means zeros. Updated in place of the vector's elements.
+    Tensor forward(const Tensor& x, std::vector<Tensor>& state);
+    Tensor forward(const Tensor& x) override {
+        std::vector<Tensor> zero;
+        return forward(x, zero);
+    }
+    std::string name() const override;
+private:
+    struct Layer {
+        Tensor wx, wh, bx, bh;
+    };
+    RnnKind kind_;
+    int64_t in_, h_;
+    std::vector<Layer> layers_;
 };
 
 class MaxPool2d : public Module {

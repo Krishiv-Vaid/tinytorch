@@ -18,6 +18,7 @@ add_executable(tinytorch_tests
   test_shape.cpp
   test_tensor.cpp
   test_threads.cpp
+  test_training.cpp
   test_transformer.cpp
   test_vecmath.cpp)
 target_link_libraries(tinytorch_tests PRIVATE tinytorch)

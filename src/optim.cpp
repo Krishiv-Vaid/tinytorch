@@ -1,10 +1,13 @@
 #include "tinytorch/optim.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <numbers>
+#include <sstream>
 
 #include "parallel.h"
+#include "tinytorch/random.h"
 
 namespace tt::optim {
 
@@ -41,6 +44,102 @@ Optimizer::Optimizer(std::vector<Tensor> params, double lr) : params_(std::move(
 
 void Optimizer::zero_grad() {
     for (auto& p : params_) p.zero_grad();
+}
+
+// Integers and doubles travel through float tensors as four 16-bit digits each,
+// which floats represent exactly.
+namespace {
+Tensor pack(const std::vector<uint64_t>& v) {
+    Tensor t = Tensor::empty({int64_t(v.size()), 4});
+    for (size_t i = 0; i < v.size(); ++i)
+        for (size_t k = 0; k < 4; ++k) t.data()[4 * i + k] = float(v[i] >> (16 * k) & 0xFFFF);
+    return t;
+}
+std::vector<uint64_t> unpack(const Tensor& t, const char* what) {
+    TT_CHECK(t.dim() == 2 && t.size(1) == 4, "load: '", what, "' is malformed");
+    std::vector<uint64_t> v(size_t(t.size(0)), 0);
+    for (size_t i = 0; i < v.size(); ++i)
+        for (size_t k = 0; k < 4; ++k) {
+            const float d = t.data()[4 * i + k];
+            TT_CHECK(d >= 0 && d <= 65535 && d == std::floor(d), "load: '", what, "' is malformed");
+            v[i] |= uint64_t(d) << (16 * k);
+        }
+    return v;
+}
+}  // namespace
+
+std::vector<std::pair<std::string, Tensor>> Optimizer::state() const {
+    std::vector<std::pair<std::string, Tensor>> out{{"scalars", pack({uint64_t(steps_), std::bit_cast<uint64_t>(lr_)})}};
+    // slots() only hands out pointers; nothing is modified here.
+    for (auto& [name, tensors] : const_cast<Optimizer*>(this)->slots())
+        for (size_t i = 0; i < tensors->size(); ++i)
+            if ((*tensors)[i].defined()) out.emplace_back(name + "." + std::to_string(i), (*tensors)[i]);
+    return out;
+}
+
+void Optimizer::load_state(const std::vector<std::pair<std::string, Tensor>>& state) {
+    std::vector<std::pair<Tensor*, Tensor>> todo;
+    std::vector<uint64_t> scalars;
+    for (auto& [name, t] : state) {
+        if (name == "scalars") {
+            scalars = unpack(t, "scalars");
+            continue;
+        }
+        const size_t dot = name.find('.');
+        Tensor* target = nullptr;
+        for (auto& [slot, tensors] : slots())
+            for (size_t i = 0; i < tensors->size() && !target; ++i)
+                if (dot != std::string::npos && name == slot + "." + std::to_string(i)) {
+                    TT_CHECK(t.shape() == params_[i].shape(), "load: optimizer state '", name, "' has shape ", to_string(t.shape()));
+                    target = &(*tensors)[i];
+                }
+        TT_CHECK(target, "load: this optimizer has no state '", name, "'");
+        NoArenaGuard heap;
+        todo.emplace_back(target, t.clone());
+    }
+    TT_CHECK(scalars.size() == 2, "load: optimizer state has no scalars");
+    for (auto& [name, tensors] : slots())
+        for (auto& t : *tensors) t = Tensor();
+    for (auto& [target, t] : todo) *target = t;
+    steps_ = int64_t(scalars[0]);
+    lr_ = std::bit_cast<double>(scalars[1]);
+}
+
+void save_checkpoint(const std::string& path, const nn::Module& model, const Optimizer& opt) {
+    std::vector<std::pair<std::string, Tensor>> all;
+    for (auto& [n, t] : model.named_state()) all.emplace_back("model." + n, t);
+    for (auto& [n, t] : opt.state()) all.emplace_back("optimizer." + n, t);
+    std::stringstream rng;  // the standard's portable text form
+    rng << generator();
+    std::vector<uint64_t> words;
+    for (uint64_t w; rng >> w;) words.push_back(w);
+    all.emplace_back("rng", pack(words));
+    nn::save_tensors(path, all);
+}
+
+void load_checkpoint(const std::string& path, nn::Module& model, Optimizer& opt) {
+    std::vector<std::pair<std::string, Tensor>> m, o;
+    std::mt19937_64 rng;
+    bool have_rng = false;
+    for (auto& [n, t] : nn::load_tensors(path)) {
+        if (n.rfind("model.", 0) == 0) {
+            m.emplace_back(n.substr(6), t);
+        } else if (n.rfind("optimizer.", 0) == 0) {
+            o.emplace_back(n.substr(10), t);
+        } else if (n == "rng") {
+            std::stringstream text;
+            for (uint64_t w : unpack(t, "rng")) text << w << ' ';
+            text >> rng;
+            TT_CHECK(!text.fail(), "load: random state is malformed");
+            have_rng = true;
+        } else {
+            TT_CHECK(false, "load: unexpected entry '", n, "' in a training checkpoint");
+        }
+    }
+    TT_CHECK(have_rng, "load: ", path, " is not a training checkpoint");
+    model.load_state(m);
+    opt.load_state(o);
+    generator() = rng;
 }
 
 // ---------------------------------------------------------------- SGD
@@ -129,6 +228,109 @@ void Adam::step() {
 
 AdamW::AdamW(std::vector<Tensor> params, AdamOptions opt) : Adam(std::move(params), opt, true) {}
 
+// ---------------------------------------------------------------- RMSprop, Adagrad, Lion
+
+RMSprop::RMSprop(std::vector<Tensor> params, RMSpropOptions opt) : Optimizer(std::move(params), opt.lr), opt_(opt) {
+    for (auto* s : {&sq_, &avg_, &velocity_}) s->resize(params_.size());
+}
+void RMSprop::step() {
+    NoGradGuard ng;
+    ++steps_;
+    const float lr = float(lr_), a = float(opt_.alpha), eps = float(opt_.eps), wd = float(opt_.weight_decay), mu = float(opt_.momentum);
+    for (size_t k = 0; k < params_.size(); ++k) {
+        Tensor& p = params_[k];
+        const Tensor g = dense_grad(p);
+        if (!g.defined()) continue;
+        if (!sq_[k].defined()) sq_[k] = state_like(p);
+        if (opt_.centered && !avg_[k].defined()) avg_[k] = state_like(p);
+        if (mu > 0 && !velocity_[k].defined()) velocity_[k] = state_like(p);
+        float *w = p.data(), *sq = sq_[k].data(), *av = opt_.centered ? avg_[k].data() : nullptr, *v = mu > 0 ? velocity_[k].data() : nullptr;
+        const float* gp = g.data();
+        for_range(p.numel(), [&](int64_t i) {
+            const float d = gp[i] + wd * w[i];
+            sq[i] = a * sq[i] + (1.0f - a) * d * d;
+            float s = sq[i];
+            if (av) {
+                av[i] = a * av[i] + (1.0f - a) * d;
+                s = std::max(s - av[i] * av[i], 0.0f);  // a variance; rounding could make it negative
+            }
+            const float u = d / (std::sqrt(s) + eps);
+            if (v) w[i] -= lr * (v[i] = mu * v[i] + u);
+            else w[i] -= lr * u;
+        });
+        p.storage()->bump_version();
+    }
+}
+
+Adagrad::Adagrad(std::vector<Tensor> params, AdagradOptions opt) : Optimizer(std::move(params), opt.lr), opt_(opt) { sum_.resize(params_.size()); }
+void Adagrad::step() {
+    NoGradGuard ng;
+    ++steps_;
+    const float lr = float(lr_ / (1.0 + double(steps_ - 1) * opt_.lr_decay)), eps = float(opt_.eps), wd = float(opt_.weight_decay);
+    for (size_t k = 0; k < params_.size(); ++k) {
+        Tensor& p = params_[k];
+        const Tensor g = dense_grad(p);
+        if (!g.defined()) continue;
+        if (!sum_[k].defined()) sum_[k] = state_like(p).fill_(float(opt_.initial_accumulator));
+        float *w = p.data(), *s = sum_[k].data();
+        const float* gp = g.data();
+        for_range(p.numel(), [&](int64_t i) {
+            const float d = gp[i] + wd * w[i];
+            s[i] += d * d;
+            w[i] -= lr * d / (std::sqrt(s[i]) + eps);
+        });
+        p.storage()->bump_version();
+    }
+}
+
+Lion::Lion(std::vector<Tensor> params, LionOptions opt) : Optimizer(std::move(params), opt.lr), opt_(opt) { m_.resize(params_.size()); }
+void Lion::step() {
+    NoGradGuard ng;
+    ++steps_;
+    const float lr = float(lr_), b1 = float(opt_.beta1), b2 = float(opt_.beta2), wd = float(opt_.weight_decay);
+    for (size_t k = 0; k < params_.size(); ++k) {
+        Tensor& p = params_[k];
+        const Tensor g = dense_grad(p);
+        if (!g.defined()) continue;
+        if (!m_[k].defined()) m_[k] = state_like(p);
+        float *w = p.data(), *m = m_[k].data();
+        const float* gp = g.data();
+        for_range(p.numel(), [&](int64_t i) {
+            const float c = b1 * m[i] + (1.0f - b1) * gp[i];
+            w[i] -= lr * (float((c > 0) - (c < 0)) + wd * w[i]);
+            m[i] = b2 * m[i] + (1.0f - b2) * gp[i];
+        });
+        p.storage()->bump_version();
+    }
+}
+
+// ---------------------------------------------------------------- EMA
+
+EMA::EMA(std::vector<Tensor> params, double decay) : params_(std::move(params)), decay_(decay) {
+    TT_CHECK(decay >= 0 && decay < 1, "EMA: decay must be in [0, 1)");
+    NoArenaGuard heap;
+    NoGradGuard ng;
+    for (auto& p : params_) avg_.push_back(p.detach().clone());
+}
+void EMA::update() {
+    NoGradGuard ng;
+    const float d = float(decay_);
+    for (size_t k = 0; k < params_.size(); ++k) {
+        const Tensor p = params_[k].detach().contiguous();
+        float* a = avg_[k].data();
+        for_range(p.numel(), [&](int64_t i) { a[i] = d * a[i] + (1.0f - d) * p.data()[i]; });
+        avg_[k].storage()->bump_version();
+    }
+}
+void EMA::swap() {
+    NoGradGuard ng;
+    for (size_t k = 0; k < params_.size(); ++k) {
+        const Tensor t = params_[k].detach().clone();
+        params_[k].copy_(avg_[k]);
+        avg_[k].copy_(t);
+    }
+}
+
 // ---------------------------------------------------------------- clipping
 
 double clip_grad_norm(const std::vector<Tensor>& params, double max_norm) {
@@ -155,6 +357,16 @@ double clip_grad_norm(const std::vector<Tensor>& params, double max_norm) {
 // ---------------------------------------------------------------- schedules
 
 double StepLR::lr_at(int64_t e) const { return base_lr_ * std::pow(gamma_, double(e / step_)); }
+
+void PlateauLR::step(double metric) {
+    if (metric < best_ * (1.0 - (best_ > 0 ? threshold_ : -threshold_)) || !std::isfinite(best_)) {
+        best_ = metric;
+        bad_ = 0;
+    } else if (++bad_ > patience_) {
+        opt_.set_lr(std::max(opt_.lr() * factor_, min_lr_));
+        bad_ = 0;
+    }
+}
 
 double CosineLR::lr_at(int64_t e) const {
     if (warmup_ > 0 && e < warmup_) return base_lr_ * double(e + 1) / double(warmup_);
