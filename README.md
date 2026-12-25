@@ -243,6 +243,7 @@ beyond the register and latency constraints.
 
 ## Documentation
 
+- [docs/api.md](docs/api.md): every public function and class by header
 - [docs/audit.md](docs/audit.md): two audits, 25 defects found and fixed
 - [docs/autograd.md](docs/autograd.md): engine, higher-order derivatives, functional API, checkpointing
 - [docs/attention.md](docs/attention.md): online softmax, memory-efficient first and second derivatives
@@ -252,60 +253,6 @@ beyond the register and latency constraints.
 - [docs/benchmarks.md](docs/benchmarks.md): GEMM benchmark method
 - [ROADMAP.md](ROADMAP.md): status of every area, decisions, next steps
 - [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md)
-
-## API reference (core)
-
-**Tensors** (`tensor.h`, `shape.h`)
-- `TensorT<float>` (`Tensor`) and `TensorT<double>` (`TensorD`): a handle to
-  `(storage, shape, strides, offset)`. Storage is 64-byte aligned and shared by views.
-- NumPy broadcasting for every binary op; gradients are summed back to each input's shape
-- Views: `view`, `reshape` (a view whenever the strides allow, otherwise a copy),
-  `flatten`, `transpose`, `t`, `mT`, `permute`, `expand`, `squeeze`, `unsqueeze`,
-  `narrow`, `slice(dim, start, end, step)`, `select`, `operator[]`
-- Factories: `zeros`, `ones`, `full`, `arange`, `linspace`, `eye`, `randn`,
-  `rand`, `uniform`, `from(vector, shape)`, with a seeded global RNG (`manual_seed`)
-- In-place `fill_`, `copy_` (broadcasting), `add_`, `mul_`, `uniform_` and
-  `normal_`, refused on tensors that require grad while grad mode is on
-- PyTorch-style printing that summarises large tensors
-
-**Autograd**
-- Dynamic graph and a backward engine that runs nodes in topological order (Kahn's algorithm)
-- Gradient accumulation, multiple roots, `retain_graph`, `detach` and `NoGradGuard`
-- Saved-tensor version counters: if backward needs a tensor that was modified in
-  place, it raises an error instead of returning a wrong gradient
-- Graphs are freed iteratively, so a 100 000-node chain doesn't overflow the stack
-- `gradcheck(f, inputs)` compares analytic gradients with central differences
-
-**Operations** (`ops.h`; all differentiable, all instantiated for float and double)
-- Elementwise: `+ - * /` (tensor and scalar), `maximum`, `minimum`, `where`,
-  `pow`, `exp`, `log`, `sqrt`, `abs`, `square`, `sin`, `cos`, `relu`,
-  `leaky_relu`, `gelu`, `silu`, `sigmoid`, `tanh`, `clamp`
-- Reductions: `sum`, `mean` and `var` over any dims with `keepdim`; `max`, `min`
-  and `argmax` along a dim; `logsumexp`. Float sums accumulate in double.
-- `matmul` (dot, matrix-vector, and batched with broadcast batch dims), `linear`
-- `softmax`, `log_softmax`, `cross_entropy` (with label smoothing), `nll_loss`,
-  `mse_loss`, `binary_cross_entropy_with_logits`, `dropout`, `layer_norm`,
-  `conv2d` (stride, padding), `max_pool2d`, `avg_pool2d`, `embedding`, `cat`, `stack`
-
-**nn** (`nn.h`)
-- `Module` with named parameters, `train()` / `eval()`, `zero_grad`, a printable
-  summary and binary `save` / `load`
-- `Linear`, `Conv2d`, `MaxPool2d`, `AvgPool2d`, `LayerNorm`, `Embedding`,
-  `Dropout`, `Flatten`, `ReLU`, `LeakyReLU`, `GELU`, `SiLU`, `Tanh`, `Sigmoid`, `Sequential`
-- Initialisers: Kaiming (uniform and normal), Xavier, uniform and normal.
-  `Linear` and `Conv2d` use PyTorch's default initialisation.
-
-**optim** (`optim.h`)
-- `SGD` (momentum, dampening, Nesterov, weight decay), `Adam` (optionally AMSGrad)
-  and `AdamW` (decoupled weight decay)
-- `clip_grad_norm`, `StepLR`, and `CosineLR` with linear warmup
-
-**Performance infrastructure**
-- `gemm` takes a row and a column stride per operand, and dispatches at run time
-  to AVX-512, AVX2/FMA or portable micro-kernels, threaded with OpenMP
-- Elementwise ops, reductions, softmax, layer norm and convolution are multithreaded
-- `Arena`, `ArenaScope`, the caching allocator, and per-thread scratch arenas
-  for kernel workspaces
 
 ## Limitations
 

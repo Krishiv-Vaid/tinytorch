@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0 (unreleased)
+## 1.2.0 (2026-12-24)
 
 ### Fixed (second audit, docs/audit.md)
 - Work of threads that OpenMP did not deliver was skipped, silently (B9).

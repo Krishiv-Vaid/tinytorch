@@ -75,4 +75,6 @@ jobs:
       - name: Test
         run: python -m pytest -q python/tests
       - name: Tables in the documentation match the raw results
-        run: python tools/readme_tables.py --check
+        run: |
+          python tools/readme_tables.py --check
+          python tools/check_api_docs.py

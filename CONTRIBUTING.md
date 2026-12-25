@@ -15,12 +15,20 @@ cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DTT_SANITIZE=address,undefine
 cmake --build build-asan -j && ctest --test-dir build-asan --output-on-failure
 ```
 
+and, if it touches threads, ThreadSanitizer (OpenMP off, because libgomp is not instrumented):
+
+```bash
+cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=Release -DTT_SANITIZE=thread -DTT_OPENMP=OFF -DTT_BUILD_BENCHMARKS=OFF
+cmake --build build-tsan -j && ctest --test-dir build-tsan --output-on-failure
+```
+
 ## Rules for changes
 
 - **New differentiable op:** add a case to `tests/op_table.h`. It is then checked in
   forward mode, in both kinds of Hessian-vector product and by the compiler. Add a
   `check(...)` line to `tests/test_gradcheck.cpp` as well. If the op cannot support second
   derivatives, leave `twice_differentiable` false so `create_graph` refuses it.
+- **New public name:** add it to `docs/api.md`; `python3 tools/check_api_docs.py` checks.
 - **Bug fix:** add a test that fails without the fix.
 - **Performance claim:** add or extend a program in `bench/`, run it, and commit
   the output to `bench/results/` together with the environment block it prints.

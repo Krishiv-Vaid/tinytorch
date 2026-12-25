@@ -40,7 +40,7 @@ gaps listed · **not started** · **blocked** = needs something this machine lac
 | Byte-level BPE tokenizer | done | identical ids to Hugging Face on 205 texts per vocabulary |
 | Safetensors read/write | done | memory-mapped; strict header validation; atomic writes |
 | Generation: greedy, temperature, top-k, top-p, repetition penalty, KV cache, batching, streaming, stop tokens | done | batched output equals unbatched output (tested) |
-| Int8 weight-only inference | done | per-row scales; 1.9x decode speedup on one thread |
+| Int8 weight-only inference | done | per-row scales; measured in the README |
 | Int4, activation quantisation, QAT | not started | |
 | Mixed precision training, loss scaling | not started | needs half-precision tensors first |
 | Paged KV cache, prefix sharing, continuous batching, chunked prefill, preemption | done | outputs equal one-at-a-time generation |
@@ -72,7 +72,7 @@ Version 1.2, GCC 13.3 unless noted:
 | Release, `-Werror`: CTest (full suite, generic GEMM kernel, reduced thread limit) | 161 cases, 35,999 assertions, all pass |
 | ASan + UBSan, Debug: same CTest | all pass, no reports |
 | TSan, OpenMP off, library's own threads: full suite | 160 cases (one needs OpenMP), all pass, no reports |
-| Clang 18 `-Werror`; GCC without OpenMP `-Werror` | all pass (before the last test-only changes; CI repeats them) |
+| Clang 18, GCC without OpenMP, arm64 | all pass in CI |
 | Python bindings against PyTorch 2.16 | 114 tests pass |
 | Wheel built with `pip`, installed in a clean environment | gradient example correct |
 
@@ -132,6 +132,12 @@ Measured results are in the README's Performance section, which is generated fro
   and scaled RoPE (`rope_scaling`) are rejected with an error.
 - The global random generator is not thread safe, and neither is an `Engine`.
 - Compiled programs have fixed shapes.
+- Compiled transformer gradients are no faster than eager ones and use more memory.
+- Without a shared prefix, the serving engine is slower than one padded batch when all
+  requests arrive together.
+- Fusion can raise the peak memory of reverse-over-reverse programs;
+  `ScheduleKind::MinPeak` reduces it.
+- arm64 is tested in CI but has not been benchmarked.
 - Benchmarks were run on one 4-vCPU cloud VM; numbers on other machines will differ.
 
 ## Next steps, in order
