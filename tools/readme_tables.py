@@ -11,6 +11,7 @@ documentation are never typed by hand: they had drifted from the files once
 import csv
 import pathlib
 import re
+import statistics
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -33,6 +34,18 @@ def attention():
         x, y = float(a["train_median_ms"]), float(c["train_median_ms"])
         out.append(f"| {b} x {h} x {t} x {d} | {'yes' if causal == '1' else 'no'} | {x:.1f} | {y:.1f} | {y / x:.1f}x | "
                    f"{float(a['peak_mib']):.0f} | {float(c['peak_mib']):.0f} |")
+    return out
+
+
+def gemm():
+    """Best TinyTorch kernel / OpenBLAS, median over runs of the whole benchmark."""
+    ratio = {}
+    for r in rows("gemm_4t.csv"):
+        best = max(float(r[k]) for k in ("generic 4x8", "avx2-fma 6x16", "avx512f 14x32"))
+        ratio.setdefault((r["shape"], r["m"], r["n"], r["k"]), []).append(best / float(r["openblas"]))
+    out = ["| shape | M x N x K | speed relative to OpenBLAS, median of 5 runs (range) |", "|---|---|---:|"]
+    for (shape, m, n, k), q in ratio.items():
+        out.append(f"| {shape} | {m} x {n} x {k} | {statistics.median(q):.2f}x ({min(q):.2f}-{max(q):.2f}) |")
     return out
 
 
@@ -60,6 +73,7 @@ def copied(name, start):
 TABLES = {
     "attention": attention,
     "decoding": decoding,
+    "gemm": gemm,
     "compile": lambda: copied("compile_4t.md", "| workload"),
     "serving": lambda: copied("serving_gpt2_4t.md", "| strategy"),
     "distributed": lambda: copied("distributed_4cpu.md", "| processes"),

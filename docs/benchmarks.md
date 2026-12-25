@@ -1,7 +1,7 @@
 # Benchmarks
 
-Raw output of `bench/bench_gemm` and `bench/bench_alloc`, from which the README
-tables are taken.
+Raw output of `bench/bench_gemm` and `bench/bench_alloc`, recorded for
+version 1.0. The current results are in the README and `bench/results/`.
 
 **Machine:** cloud VM, Intel Xeon @ 2.30 GHz (Skylake-SP class, AVX-512F), 4
 vCPUs (1 thread per core), Ubuntu 24.04, GCC 13.3 `-O3`, OpenBLAS 0.3.26

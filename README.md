@@ -41,10 +41,11 @@ std::cout << tok.decode(out[0]);
   the serving engine equals one-at-a-time generation.
 - **161 test cases, 35,999 assertions**, clean under ASan + UBSan and TSan,
   with GCC and Clang at `-Werror`, and with and without OpenMP.
-- **It trains.** MNIST CNN: 99.31% test accuracy in 3 epochs. Character-level
+- **It trains.** MNIST CNN: 99.33% test accuracy in 3 epochs
+  (`mnist_cnn.txt`). Character-level
   GPT (1.8M parameters) on Tiny Shakespeare: validation loss 1.55 nats/character
-  after 1,500 steps (7.5 minutes on 4 vCPUs; `bench/results/char_lm_shakespeare.txt`).
-  These two runs are from version 1.1 and were not repeated for 1.2.
+  after 1,500 steps (7.5 minutes on 4 vCPUs; `char_lm_shakespeare.txt`),
+  with the same losses as version 1.1 at every logged step.
 
 ## Feature overview
 
@@ -215,13 +216,29 @@ Splitting the four cores over processes instead of threads makes no reliable dif
 here: the intervals overlap, and shorter runs disagreed about which is faster. The point
 of data parallelism on one machine is a correct, tested implementation, not speed.
 
-**Vectorised kernels** (one thread, 2^20 floats, median, vs one libm call per element;
-version 1.1): exp 11x, tanh 22x, GELU 32x, GELU backward 23x, SiLU 7x, softmax row 3x
-faster (`ops.md`). Accuracy is tested in ulp on every ISA.
+**Vectorised kernels** (one thread, 2^20 floats, median, vs one libm call per element):
+exp 8x, tanh 24x, GELU 25x, GELU backward 19x,
+SiLU 8x, softmax row 6x faster (`ops.md`). Accuracy is tested in ulp on every ISA.
 
-**GEMM against OpenBLAS 0.3.26** (`bench/results/gemm_*.md`): 0.88x to 1.26x on 4
-threads for shapes from 128 to 2048; on one thread 0.77x to 1.05x in the audit
-run (`docs/audit.md`). TinyTorch is clearly slower on small products (0.6x at 64³).
+**GEMM against OpenBLAS 0.3.26**, 4 threads (`gemm_4t.csv` holds all five runs):
+
+<!-- table gemm -->
+| shape | M x N x K | speed relative to OpenBLAS, median of 5 runs (range) |
+|---|---|---:|
+| square | 64 x 64 x 64 | 0.55x (0.50-0.55) |
+| square | 128 x 128 x 128 | 0.95x (0.75-1.00) |
+| square | 256 x 256 x 256 | 1.20x (1.04-1.22) |
+| square | 512 x 512 x 512 | 1.08x (0.61-1.11) |
+| square | 1024 x 1024 x 1024 | 0.95x (0.65-1.22) |
+| square | 2048 x 2048 x 2048 | 0.92x (0.82-0.95) |
+| MLP fwd | 256 x 1024 x 784 | 1.06x (1.01-1.07) |
+| MLP dW | 784 x 1024 x 256 | 1.19x (1.17-1.26) |
+| conv im2col | 64 x 3136 x 288 | 0.94x (0.93-0.96) |
+| tall-skinny | 4096 x 64 x 4096 | 1.45x (1.15-1.51) |
+<!-- end -->
+
+Roughly on par from 128 up, and clearly slower on small products. On one thread
+(`gemm_1t.md`) the same shapes range from 0.88x to 1.08x, and 0.62x at 64³.
 
 ## Research
 
